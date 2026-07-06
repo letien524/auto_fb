@@ -1,0 +1,6 @@
+node_modules/
+dist/
+data/
+ms-playwright/
+*.log
+.DS_Store

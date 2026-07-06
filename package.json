@@ -1,0 +1,49 @@
+{
+  "name": "autofb",
+  "version": "0.1.0",
+  "description": "Tool tự động đăng bài lên Facebook Group theo nội dung và lịch cài sẵn (Windows & macOS)",
+  "main": "main.js",
+  "author": "",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "playwright install chromium",
+    "prepare:browsers": "node scripts/install-browsers.js",
+    "dist": "npm run prepare:browsers && electron-builder",
+    "dist:win": "npm run prepare:browsers && electron-builder --win",
+    "dist:mac": "npm run prepare:browsers && electron-builder --mac"
+  },
+  "dependencies": {
+    "node-schedule": "^2.1.1",
+    "playwright": "^1.49.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.autofb.app",
+    "productName": "AutoFB",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "renderer/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "ms-playwright",
+        "to": "ms-playwright"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png"
+    }
+  }
+}
