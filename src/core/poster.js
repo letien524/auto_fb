@@ -78,6 +78,23 @@ const SELECTORS = {
     'div[aria-label^="Write a comment"][contenteditable="true"]',
     'div[aria-label*="comment"][contenteditable="true"]',
     'form div[role="textbox"][contenteditable="true"]'
+  ],
+  // ==== LẤY LINK BÀI: nút Chia sẻ + mục "Sao chép liên kết" ====
+  shareButton: [
+    'div[aria-label="Chia sẻ"][role="button"]',
+    'div[aria-label="Share"][role="button"]',
+    'div[aria-label^="Gửi cho bạn bè"][role="button"]',
+    'div[aria-label^="Send this to friends"][role="button"]',
+    'span:has-text("Chia sẻ")',
+    'span:has-text("Share")'
+  ],
+  copyLink: [
+    'div[role="menuitem"]:has-text("Sao chép liên kết")',
+    'div[role="menuitem"]:has-text("Copy link")',
+    'div[role="button"]:has-text("Sao chép liên kết")',
+    'div[role="button"]:has-text("Copy link")',
+    'span:has-text("Sao chép liên kết")',
+    'span:has-text("Copy link")'
   ]
 };
 
@@ -248,9 +265,14 @@ class Poster {
       await postBtn.click();
       await sleep(rand(3500, 6000));
 
-      // best-effort: lấy đúng permalink của bài VỪA đăng (khớp theo nội dung + đúng nhóm)
+      // Nhóm kiểm duyệt: bài vào hàng chờ phê duyệt => CHƯA có permalink (không phải lỗi)
       step('Lấy link bài');
-      const postUrl = await this._capturePostUrl(page, group, post.content);
+      if (await this._isPendingApproval(page)) {
+        return { ok: true, message: 'Đăng thành công (bài đang chờ nhóm phê duyệt — chưa có link).', url: '', pending: true };
+      }
+
+      // Lấy link: ưu tiên "Chia sẻ → Sao chép liên kết" (link chuẩn FB), fallback quét DOM.
+      const postUrl = await this._capturePostUrl(page, group, post.content, step);
       return { ok: true, message: 'Đăng thành công.', url: postUrl };
     } catch (e) {
       const shot = await this._screenshot(page, 'error');
@@ -258,48 +280,172 @@ class Poster {
     }
   }
 
-  /**
-   * Lấy permalink của bài VỪA đăng.
-   * Ưu tiên: tìm đúng bài viết (article) chứa nội dung vừa đăng rồi lấy link permalink TRONG bài đó.
-   * Fallback (bài không có text / không khớp): link bài đầu tiên ĐÚNG NHÓM. Cuối cùng: URL nhóm.
-   * ⚠️ Fragile — phụ thuộc DOM Facebook; nếu không chắc chắn thì trả về URL nhóm (không trỏ nhầm bài).
-   */
-  async _capturePostUrl(page, group, postText) {
+  /** Phát hiện bài vừa đăng đang CHỜ PHÊ DUYỆT (nhóm kiểm duyệt) — khi đó chưa có permalink. */
+  async _isPendingApproval(page) {
     try {
-      await sleep(1500);
-      // segment nhóm trong URL (số hoặc vanity) để lọc đúng nhóm, tránh trỏ sang nhóm khác
-      const gm = (group.url || '').match(/\/groups\/([^/?#]+)/i);
-      const gseg = gm ? gm[1] : '';
-      // đoạn nội dung đặc trưng để nhận diện đúng bài (bỏ link, gộp khoảng trắng)
-      const snippet = String(postText || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      return await page.evaluate(() => {
+        const t = (document.body.innerText || '').toLowerCase();
+        return /chờ (được )?phê duyệt|đang chờ phê duyệt|pending approval|will be visible.*approved|is pending/i.test(t);
+      });
+    } catch (_) { return false; }
+  }
 
-      const url = await page.evaluate(({ gseg, snippet }) => {
-        const clean = (h) => { try { return h.split('?')[0]; } catch (_) { return h; } };
-        const isPost = (h) => /\/(posts|permalink)\/\d/i.test(h || '');
-        const inGroup = (h) => !gseg || h.indexOf('/groups/' + gseg + '/') !== -1;
-        const norm = (s) => (s || '').replace(/\s+/g, ' ');
+  // Chuẩn hoá 1 href thành link bài hợp lệ, hoặc '' nếu không phải link bài.
+  // Bao quát nhiều dạng FB: /posts/<id>, /permalink/<id>, permalink.php?story_fbid=, ?story_fbid=, /share/p/<token>.
+  static normalizePostUrl(h) {
+    if (!h || !/facebook\.com/i.test(h)) return '';
+    const isPerma = /\/(posts|permalink)\/\d/i.test(h)
+      || /permalink\.php\?[^ ]*story_fbid=\d/i.test(h)
+      || /[?&]story_fbid=\d/i.test(h)
+      || /\/share\/p\/[A-Za-z0-9]/i.test(h);
+    if (!isPerma) return '';
+    // dạng story_fbid cần GIỮ query; các dạng còn lại bỏ query/tham số theo dõi
+    if (/permalink\.php|story_fbid=/i.test(h)) return h.split('#')[0];
+    return h.split('?')[0].split('#')[0];
+  }
 
-        // 1) Khớp theo nội dung: tìm article chứa đúng đoạn vừa đăng, lấy permalink trong article đó
-        if (snippet) {
+  /**
+   * Lấy link bài VỪA đăng. Ưu tiên "Chia sẻ → Sao chép liên kết" (link chuẩn FB),
+   * fallback quét permalink trong DOM (bao quát nhiều dạng URL). POLL nhiều vòng vì bài mới
+   * render chậm; nếu vẫn không thấy thì RELOAD feed rồi thử lại. GHI LOG từng bước để chẩn đoán.
+   * Trả về link bài THẬT hoặc '' (không bao giờ trả URL nhóm).
+   */
+  async _capturePostUrl(page, group, postText, step) {
+    const gm = (group.url || '').match(/\/groups\/([^/?#]+)/i);
+    const gseg = gm ? gm[1] : '';
+    const snippet = String(postText || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const setStep = (typeof step === 'function') ? step : () => {};
+    const log = (m) => { try { this.log.info(`[lấy link] ${m}`); } catch (_) {} };
+    let shareGaveUp = false;
+
+    // Quét DOM: trả {url, articles, matched, candidates, sample} để vừa lấy link vừa chẩn đoán.
+    const scanDom = async () => {
+      try {
+        return await page.evaluate(({ gseg }) => {
+          const isPerma = (h) => /facebook\.com/i.test(h) && (
+            /\/(posts|permalink)\/\d/i.test(h) || /permalink\.php\?[^ ]*story_fbid=\d/i.test(h) ||
+            /[?&]story_fbid=\d/i.test(h) || /\/share\/p\/[A-Za-z0-9]/i.test(h));
+          const inGroup = (h) => !gseg || h.indexOf('/groups/' + gseg) !== -1 || /permalink\.php|story_fbid=|\/share\//i.test(h);
+          const norm = (s) => (s || '').replace(/\s+/g, ' ');
+          const snip = window.__snip || '';
           const articles = Array.from(document.querySelectorAll('div[role="article"]'));
-          for (const art of articles) {
-            if (!norm(art.innerText).includes(snippet)) continue;
-            const links = Array.from(art.querySelectorAll('a[href*="/posts/"], a[href*="/permalink/"]'))
-              .map(a => a.href).filter(isPost);
-            const own = links.find(inGroup) || links[0];
-            if (own) return clean(own);
-          }
-        }
-        // 2) Fallback: link bài đầu tiên đúng nhóm (không dùng link nhóm khác)
-        const all = Array.from(document.querySelectorAll('a[href*="/posts/"], a[href*="/permalink/"]'))
-          .map(a => a.href).filter(isPost);
-        const m = all.find(inGroup);
-        return m ? clean(m) : '';
-      }, { gseg, snippet });
+          let matchedArt = snip ? articles.find(a => norm(a.innerText).includes(snip)) : null;
+          const collect = (root) => Array.from(root.querySelectorAll('a[href]')).map(a => a.href).filter(isPerma);
+          let cand = [];
+          if (matchedArt) cand = collect(matchedArt).filter(inGroup);
+          if (!cand.length) cand = collect(document).filter(inGroup);
+          return { url: cand[0] || '', articles: articles.length, matched: !!matchedArt, candidates: cand.length, sample: (cand[0] || collect(document)[0] || '') };
+        }, { gseg });
+      } catch (e) { return { url: '', articles: -1, matched: false, candidates: 0, sample: '' }; }
+    };
+    // đẩy snippet vào page để scanDom dùng (tránh truyền chuỗi có ký tự lạ vào evaluate arg)
+    await page.evaluate((s) => { window.__snip = s; }, snippet).catch(() => {});
 
-      if (url) return url;
-    } catch (_) {}
-    return group.url;
+    const tryOnce = async (phase) => {
+      if (!shareGaveUp) {
+        const r = await this._shareCopyLink(page, snippet, gseg, setStep, log);
+        if (r.url) { log(`✔ lấy được qua "Chia sẻ": ${r.url}`); return r.url; }
+        if (r.seen) { shareGaveUp = true; log('“Chia sẻ” không lấy được link → chuyển sang quét DOM.'); }
+      }
+      const d = await scanDom();
+      const u = Poster.normalizePostUrl(d.url);
+      log(`${phase}: ${d.articles} bài trên trang, khớp nội dung=${d.matched}, link ứng viên=${d.candidates}${u ? ' → ' + u : (d.sample ? ' (mẫu: ' + d.sample.slice(0, 80) + ')' : '')}`);
+      return u;
+    };
+
+    setStep('Lấy link bài');
+    for (let i = 0; i < 6; i++) {
+      await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+      await sleep(1500);
+      const u = await tryOnce('feed');
+      if (u) return u;
+    }
+
+    try {
+      setStep('Tải lại để lấy link');
+      log('Chưa thấy trên feed hiện tại → tải lại trang nhóm rồi thử lại.');
+      await page.goto(group.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForSelector('div[role="article"]', { timeout: 15000 }).catch(() => {});
+      await page.evaluate((s) => { window.__snip = s; }, snippet).catch(() => {});
+      shareGaveUp = false;
+      for (let i = 0; i < 5; i++) {
+        await sleep(1500);
+        const u = await tryOnce('reload');
+        if (u) return u;
+      }
+    } catch (e) { log('Lỗi khi tải lại: ' + (e && e.message)); }
+
+    const shot = await this._screenshot(page, 'no_link');
+    log('❌ Không lấy được link sau khi thử "Chia sẻ" + quét DOM.' + (shot ? ` Ảnh chẩn đoán: ${shot}` : ''));
+    return '';
+  }
+
+  /**
+   * Bấm "Chia sẻ" trên bài rồi "Sao chép liên kết", đọc link từ clipboard (fallback: ô input trong hộp thoại).
+   * @returns {Promise<{url:string, seen:boolean}>} url=link lấy được; seen=true nếu đã thấy bài & nút Chia sẻ.
+   */
+  async _shareCopyLink(page, snippet, gseg, setStep, log) {
+    const say = (typeof log === 'function') ? log : () => {};
+    try {
+      const short = (snippet || '').slice(0, 30);
+      const article = short
+        ? page.locator('div[role="article"]', { hasText: short }).first()
+        : page.locator('div[role="article"]').first();
+      if ((await article.count()) === 0) return { url: '', seen: false }; // bài chưa xuất hiện
+      await article.scrollIntoViewIfNeeded().catch(() => {});
+      await sleep(rand(400, 900));
+
+      let share = null;
+      for (const sel of SELECTORS.shareButton) {
+        const loc = article.locator(sel).first();
+        try { if ((await loc.count()) > 0 && (await loc.isVisible())) { share = loc; break; } } catch (_) {}
+      }
+      if (!share) { say('Đã thấy bài nhưng chưa thấy nút "Chia sẻ".'); return { url: '', seen: false }; }
+      setStep('Lấy link (Chia sẻ)');
+      await share.click({ timeout: 4000 });
+      await sleep(rand(1000, 1800));
+
+      let copy = null;
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline && !copy) {
+        for (const sel of SELECTORS.copyLink) {
+          const loc = page.locator(sel).first();
+          try { if ((await loc.count()) > 0 && (await loc.isVisible())) { copy = loc; break; } } catch (_) {}
+        }
+        if (!copy) await sleep(300);
+      }
+      if (!copy) { say('Mở menu Chia sẻ nhưng không thấy "Sao chép liên kết".'); await page.keyboard.press('Escape').catch(() => {}); return { url: '', seen: true }; }
+
+      await page.evaluate(() => { try { navigator.clipboard.writeText(''); } catch (_) {} }).catch(() => {});
+      await copy.click({ timeout: 4000 });
+      await sleep(rand(700, 1300));
+
+      // Đọc link: (a) clipboard (cần cửa sổ đang focus), (b) ô input hiện link trong hộp thoại
+      await page.bringToFront().catch(() => {}); // tránh lỗi "Document is not focused"
+      let url = '';
+      try { url = await page.evaluate(() => navigator.clipboard.readText()); } catch (e) { say('Đọc clipboard lỗi (' + (e && e.message ? e.message.slice(0, 60) : '') + '), thử đọc ô input.'); }
+      if (!Poster.normalizePostUrl((url || '').trim())) {
+        // fallback: nhiều bản FB hiện link trong 1 ô input/textarea để copy
+        try {
+          const fromInput = await page.evaluate(() => {
+            const els = Array.from(document.querySelectorAll('input[type="text"], input[readonly], textarea'));
+            for (const el of els) { const v = (el.value || '').trim(); if (/facebook\.com\//i.test(v)) return v; }
+            return '';
+          });
+          if (fromInput) url = fromInput;
+        } catch (_) {}
+      }
+      await page.keyboard.press('Escape').catch(() => {});
+
+      const norm = Poster.normalizePostUrl((url || '').trim());
+      if (norm) return { url: norm, seen: true };
+      say('Đã bấm "Sao chép liên kết" nhưng không đọc được link hợp lệ (clipboard rỗng/không focus).');
+      return { url: '', seen: true };
+    } catch (e) {
+      try { await page.keyboard.press('Escape'); } catch (_) {}
+      say('Lỗi khi Chia sẻ: ' + (e && e.message ? e.message.slice(0, 80) : ''));
+      return { url: '', seen: true };
+    }
   }
 
   async _typeHuman(page, text, delayMin = 8, delayMax = 30) {

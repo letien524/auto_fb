@@ -141,7 +141,10 @@ async function runPosting({ account, post, groups, scheduleId, variations }) {
         logger.success(`✔ ${group.name}: ${res.message}`, {
           accountId: account.id, groupId: group.id, groupName: group.name, scheduleId
         });
-        const r = store.update('history', historyIds[i], { status: 'success', postUrl: res.url || group.url });
+        const patch = { status: 'success', postUrl: res.url || '' };
+        if (res.pending) patch.note = 'Chờ nhóm phê duyệt (chưa có link)';
+        else if (!res.url) patch.note = 'Chưa lấy được link bài';
+        const r = store.update('history', historyIds[i], patch);
         if (r) emitToRenderer('history:rec', r);
       } else {
         fail++;
@@ -415,7 +418,11 @@ async function runAccountWorker(campaign, accId, scheduleId) {
       });
       if (res.ok) {
         st.success++;
-        const r = store.update('history', it.historyId, { status: 'success', postUrl: res.url || it.group.url });
+        // poster trả về link bài THẬT hoặc rỗng (không trả URL nhóm) => dùng thẳng
+        const patch = { status: 'success', postUrl: res.url || '' };
+        if (res.pending) patch.note = 'Chờ nhóm phê duyệt (chưa có link)';
+        else if (!res.url) patch.note = 'Chưa lấy được link bài';
+        const r = store.update('history', it.historyId, patch);
         if (r) emitToRenderer('history:rec', r);
         logger.success(`✔ [${account.name}] ${it.group.name}: ${res.message}`, { accountId: accId, groupId: it.group.id, groupName: it.group.name, scheduleId });
       } else {

@@ -100,6 +100,8 @@ class BrowserManager {
       viewport: headless ? { width: 1440, height: 900 } : null,
       locale: 'vi-VN',
       timezoneId: 'Asia/Ho_Chi_Minh',
+      // Cho phép đọc/ghi clipboard (để lấy link bài qua "Sao chép liên kết")
+      permissions: ['clipboard-read', 'clipboard-write'],
       ignoreDefaultArgs: ['--enable-automation'],
       args: REAL_ARGS.slice(),
       // Proxy riêng cho từng tài khoản (nếu có) — mỗi acc đi 1 IP khác nhau.

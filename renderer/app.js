@@ -1018,7 +1018,7 @@ function renderCampaignDetail() {
       if (acc && acc.status === 'running' && acc.currentGroupName === p.group.name) step = acc.step || '';
     }
     if (!step && hist) {
-      if (hist.status === 'success') step = 'Đã đăng';
+      if (hist.status === 'success') step = hist.postUrl ? 'Đã đăng' : (hist.note || 'Đã đăng');
       else if (hist.status === 'failed') step = hist.error ? ('⚠ ' + hist.error) : 'Lỗi';
       else if (hist.status === 'processing') step = 'Đang đăng…';
     }
@@ -1860,7 +1860,7 @@ function renderHistory() {
   $('#his-table tbody').innerHTML = rows.map(h => {
     const st = HIS_STATUS[h.status] || { cls: '', label: h.status || '' };
     const linkCell = st.cls === 'success'
-      ? (h.postUrl ? `<a class="his-link" data-url="${esc(h.postUrl)}">Mở link</a>` : '—')
+      ? (h.postUrl ? `<a class="his-link" data-url="${esc(h.postUrl)}">Mở link</a>` : (h.note ? `<span class="hint" title="${esc(h.note)}">${esc(h.note)}</span>` : '—'))
       : (st.cls === 'failed'
         ? `${h.error ? `<span class="his-err" title="${esc(h.error)}">⚠ ${esc(h.error)}</span>` : '—'}${h.screenshot ? ` <a class="his-shot" data-path="${esc(h.screenshot)}" title="Mở ảnh chụp lỗi" role="button" tabindex="0" aria-label="Mở ảnh chụp lỗi">📷</a>` : ''}`
         : (st.cls === 'skipped'
