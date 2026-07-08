@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   removeAccount: (id) => ipcRenderer.invoke('account:remove', id),
   loginAccount: (id) => ipcRenderer.invoke('account:login', id),
   checkAccount: (id) => ipcRenderer.invoke('account:check', id),
+  importAccountCookies: (id, cookies) => ipcRenderer.invoke('account:importCookies', { id, cookies }),
   testAccountProxy: (id) => ipcRenderer.invoke('account:testProxy', id),
   assignProxies: (pairs) => ipcRenderer.invoke('account:assignProxies', pairs),
   fetchAccountGroups: (id) => ipcRenderer.invoke('account:fetchGroups', id),

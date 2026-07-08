@@ -28,8 +28,21 @@ const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 // Tốc độ gõ khi soạn bài (ms/ký tự) theo cài đặt — đọc tươi để đổi giữa chừng có tác dụng.
 const TYPING_PRESETS = { fast: [2, 12], normal: [8, 30], slow: [30, 75] };
 function typingRange() {
-  const key = (store.getSettings() || {}).typingSpeed;
-  return TYPING_PRESETS[key] || TYPING_PRESETS.normal;
+  const s = store.getSettings() || {};
+  if (s.typingSpeed === 'custom') {
+    const c = s.typingCustom || {};
+    let lo = Math.max(0, Math.floor(Number(c.min)));
+    let hi = Math.max(0, Math.floor(Number(c.max)));
+    if (!Number.isFinite(lo)) lo = TYPING_PRESETS.normal[0];
+    if (!Number.isFinite(hi)) hi = TYPING_PRESETS.normal[1];
+    if (hi < lo) hi = lo;
+    return [lo, hi];
+  }
+  return TYPING_PRESETS[s.typingSpeed] || TYPING_PRESETS.normal;
+}
+// Chế độ nhập nội dung: 'paste' = dán tức thì, 'type' = giả lập gõ. Mặc định 'type'.
+function typeModeOf() {
+  return (store.getSettings() || {}).typeMode === 'paste' ? 'paste' : 'type';
 }
 
 // ===================== GIỚI HẠN AN TOÀN THEO TÀI KHOẢN =====================
@@ -135,7 +148,7 @@ async function runPosting({ account, post, groups, scheduleId, variations }) {
     emitToRenderer('posting:progress', { current: i + 1, total: groups.length, groupName: group.name, accountId: account.id, historyId: historyIds[i] });
     try {
       const [typeMin, typeMax] = typingRange();
-      const res = await poster.postToGroup(account, group, effPost, { headless: settings.headless, typeMin, typeMax });
+      const res = await poster.postToGroup(account, group, effPost, { headless: settings.headless, typeMin, typeMax, typeMode: typeModeOf(), skipLink: true }); // TẠM THỜI bỏ qua lấy link bài
       if (res.ok) {
         ok++;
         logger.success(`✔ ${group.name}: ${res.message}`, {
@@ -413,7 +426,8 @@ async function runAccountWorker(campaign, accId, scheduleId) {
     try {
       const [typeMin, typeMax] = typingRange();
       const res = await poster.postToGroup(account, it.group, effPost, {
-        headless: store.getSettings().headless, typeMin, typeMax,
+        headless: store.getSettings().headless, typeMin, typeMax, typeMode: typeModeOf(),
+        skipLink: true, // TẠM THỜI bỏ qua lấy link bài
         onStep: (stp) => { st.step = stp; emitActivity(campaign); }
       });
       if (res.ok) {
@@ -775,7 +789,7 @@ async function runSeedingWorker(campaign, accId, cfg) {
     try {
       const [typeMin, typeMax] = typingRange();
       const res = await poster.seedPost(account, it.target, {
-        headless: store.getSettings().headless, typeMin, typeMax,
+        headless: store.getSettings().headless, typeMin, typeMax, typeMode: typeModeOf(),
         react: { enabled: reactNow, type: it.reaction },
         comment: { enabled: commentNow, text: it.comment },
         onStep: (stp) => { st.step = stp; emitActivity(campaign); }
@@ -945,6 +959,23 @@ function registerIpc() {
     const loggedIn = await browserManager.checkLogin(id);
     store.update('accounts', id, { loggedIn });
     return { loggedIn };
+  });
+  // Đăng nhập bằng cookie (bỏ qua nhập mật khẩu/captcha).
+  ipcMain.handle('account:importCookies', async (_e, { id, cookies }) => {
+    const acc = store.get('accounts', id);
+    if (!acc) return { ok: false, error: 'Không tìm thấy tài khoản.' };
+    const r = await browserManager.importCookies(id, cookies || '');
+    if (r.ok) {
+      store.update('accounts', id, { loggedIn: r.loggedIn });
+      logger[r.loggedIn ? 'success' : 'warn'](
+        r.loggedIn
+          ? `Nhập cookie thành công cho "${acc.name}" (${r.count} cookie) — đã đăng nhập.`
+          : `Đã nạp ${r.count} cookie cho "${acc.name}" nhưng KHÔNG thấy c_user — cookie thiếu/hết hạn.`,
+        { accountId: id });
+    } else {
+      logger.error(`Nhập cookie "${acc.name}" lỗi: ${r.error}`, { accountId: id });
+    }
+    return r;
   });
   ipcMain.handle('account:fetchGroups', async (_e, id) => {
     const settings = store.getSettings();

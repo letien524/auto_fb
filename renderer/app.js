@@ -1482,6 +1482,8 @@ function openAccountEditor(id) {
   $('#ae-note').value = a ? (a.note || '') : '';
   $('#ae-proxy').value = a ? (a.proxy || '') : '';
   $('#ae-proxy-status').textContent = '';
+  $('#ae-cookie').value = '';
+  $('#ae-cookie-status').textContent = '';
   $('#ae-hint').classList.toggle('hidden', !!id); // ẩn gợi ý đăng nhập khi đang sửa
   openModal('modal-accedit');
 }
@@ -1536,6 +1538,32 @@ $('#ae-test').addEventListener('click', async () => {
   btn.disabled = false;
   if (r && r.ok) $('#ae-proxy-status').innerHTML = `✅ Proxy hoạt động — IP: <b>${esc(r.ip)}</b>`;
   else $('#ae-proxy-status').textContent = '❌ ' + ((r && r.error) || 'Không kiểm tra được proxy');
+  await refresh();
+});
+// Đăng nhập bằng cookie: đảm bảo tài khoản đã tồn tại (tạo mới nếu cần) rồi nạp cookie vào profile.
+$('#ae-cookie-import').addEventListener('click', async () => {
+  const cookies = $('#ae-cookie').value.trim();
+  if (!cookies) return showError('Chưa dán cookie. Dán chuỗi cookie hoặc JSON từ tiện ích trình duyệt.');
+  const name = $('#ae-name').value.trim();
+  if (!name) return showError('Nhập tên tài khoản trước khi đăng nhập bằng cookie.');
+  const note = $('#ae-note').value.trim();
+  const proxy = $('#ae-proxy').value.trim();
+  if (proxy && !validProxy(proxy)) return showError('Sai định dạng proxy. Dùng: ip:port:username:password (hoặc ip:port).');
+  if (editingAccId) {
+    await window.api.updateAccount(editingAccId, { name, note, proxy });
+  } else {
+    const a = await window.api.addAccount({ name, note, proxy });
+    editingAccId = a.id;
+    $('#ae-head').textContent = 'Sửa tài khoản';
+    $('#ae-hint').classList.add('hidden');
+  }
+  const btn = $('#ae-cookie-import'); btn.disabled = true;
+  $('#ae-cookie-status').textContent = '⏳ Đang nạp cookie vào trình duyệt...';
+  const r = await window.api.importAccountCookies(editingAccId, cookies);
+  btn.disabled = false;
+  if (r && r.ok && r.loggedIn) $('#ae-cookie-status').innerHTML = `✅ Đăng nhập bằng cookie thành công (${r.count} cookie).`;
+  else if (r && r.ok) $('#ae-cookie-status').innerHTML = `⚠️ Đã nạp ${r.count} cookie nhưng <b>không thấy c_user</b> — cookie thiếu/hết hạn. Cần có ít nhất <b>c_user</b> và <b>xs</b>.`;
+  else $('#ae-cookie-status').textContent = '❌ ' + ((r && r.error) || 'Không nạp được cookie');
   await refresh();
 });
 $('#ae-cancel').addEventListener('click', () => closeModal('modal-accedit'));
@@ -1663,7 +1691,12 @@ function renderSettings() {
   $('#set-max').value = s.maxDelaySec ?? 90;
   $('#set-chrome').value = s.chromePath || '';
   $('#set-headless').checked = !!s.headless;
+  $('#set-typemode').value = s.typeMode === 'paste' ? 'paste' : 'type';
   $('#set-typing').value = s.typingSpeed || 'normal';
+  const tc = s.typingCustom || {};
+  $('#set-typing-min').value = tc.min ?? 8;
+  $('#set-typing-max').value = tc.max ?? 30;
+  updateTypingUI();
   const sf = s.safety || {};
   $('#saf-enabled').checked = sf.enabled !== false;
   $('#saf-post-h').value = sf.postsPerHour ?? 5;
@@ -1684,11 +1717,23 @@ function updateAiBoxes() {
   $$('.ai-box').forEach(b => b.classList.toggle('show', b.dataset.prov === p));
 }
 $('#ai-provider').addEventListener('change', updateAiBoxes);
+// Chế độ 'paste' không cần tốc độ gõ → ẩn phần tốc độ; ô custom chỉ hiện khi tốc độ = 'custom'.
+function updateTypingUI() {
+  const paste = $('#set-typemode').value === 'paste';
+  $('#set-typing-wrap').classList.toggle('hidden', paste);
+  $('#set-typing-custom').classList.toggle('hidden', paste || $('#set-typing').value !== 'custom');
+}
+$('#set-typemode').addEventListener('change', updateTypingUI);
+$('#set-typing').addEventListener('change', updateTypingUI);
 $('#set-save').addEventListener('click', async () => {
+  const tMin = Math.max(0, Math.floor(+$('#set-typing-min').value) || 0);
+  const tMax = Math.max(tMin, Math.floor(+$('#set-typing-max').value) || 0);
   await window.api.saveSettings({
     minDelaySec: +$('#set-min').value, maxDelaySec: +$('#set-max').value,
     chromePath: $('#set-chrome').value.trim(), headless: $('#set-headless').checked,
-    typingSpeed: $('#set-typing').value
+    typeMode: $('#set-typemode').value,
+    typingSpeed: $('#set-typing').value,
+    typingCustom: { min: tMin, max: tMax }
   });
   showInfo('Đã lưu cài đặt');
 });

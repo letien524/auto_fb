@@ -184,13 +184,24 @@
         <div class="editor">
           <label>Giãn cách tối thiểu giữa 2 lượt đăng (giây) <input type="number" id="set-min" min="5" value="30" /></label>
           <label>Giãn cách tối đa (giây) <input type="number" id="set-max" min="5" value="90" /></label>
-          <label>Tốc độ gõ khi soạn bài
+          <label>Chế độ nhập nội dung khi soạn bài
+            <select id="set-typemode">
+              <option value="type">Giả lập gõ từng ký tự — tự nhiên, an toàn hơn</option>
+              <option value="paste">Dán thẳng nội dung — tức thì, nhanh nhất</option>
+            </select>
+          </label>
+          <label id="set-typing-wrap">Tốc độ gõ khi soạn bài
             <select id="set-typing">
               <option value="slow">Chậm — tự nhiên nhất (~30–75 ms/ký tự)</option>
               <option value="normal">Vừa — khuyên dùng (~8–30 ms/ký tự)</option>
               <option value="fast">Nhanh (~2–12 ms/ký tự)</option>
+              <option value="custom">Tuỳ chỉnh…</option>
             </select>
           </label>
+          <div id="set-typing-custom" class="hidden" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <label>Tốc độ gõ tối thiểu (ms/ký tự) <input type="number" id="set-typing-min" min="0" value="8" style="width:120px" /></label>
+            <label>Tốc độ gõ tối đa (ms/ký tự) <input type="number" id="set-typing-max" min="0" value="30" style="width:120px" /></label>
+          </div>
           <label>Đường dẫn Google Chrome (tuỳ chọn, để trống = tự dò)
             <input type="text" id="set-chrome" placeholder="vd (mac): /Applications/Google Chrome.app/Contents/MacOS/Google Chrome" style="min-width:420px" />
           </label>
@@ -566,9 +577,14 @@
         <input id="ae-proxy" placeholder="ip:port:username:password (hoặc ip:port)" style="width:100%;margin-top:4px" />
       </label>
       <p class="hint" id="ae-proxy-status" style="margin:6px 0 0"></p>
-      <p class="hint" id="ae-hint" style="margin:8px 0 0">Sau khi thêm, bấm <b>Đăng nhập</b> ở dòng tài khoản để đăng nhập Facebook.</p>
+      <label class="ae-proxy-label" style="margin-top:10px">🍪 Đăng nhập bằng cookie (khuyến nghị — bỏ qua mật khẩu/captcha)
+        <textarea id="ae-cookie" rows="4" placeholder='Dán cookie Facebook vào đây:&#10;• Chuỗi: c_user=100...; xs=...; datr=...&#10;• hoặc JSON từ tiện ích Cookie-Editor / EditThisCookie / J2TEAM' style="width:100%;margin-top:4px;resize:vertical;font-family:monospace;font-size:12px"></textarea>
+      </label>
+      <p class="hint" id="ae-cookie-status" style="margin:6px 0 0"></p>
+      <p class="hint" id="ae-hint" style="margin:8px 0 0">Sau khi thêm, bấm <b>Đăng nhập</b> ở dòng tài khoản để đăng nhập Facebook, hoặc dán cookie ở trên rồi bấm <b>Đăng nhập bằng cookie</b>.</p>
       <div class="modal-foot">
         <button id="ae-test" title="Mở proxy và đọc IP để kiểm tra">🧪 Kiểm tra proxy</button>
+        <button id="ae-cookie-import" title="Nạp cookie vào trình duyệt để đăng nhập không cần mật khẩu">🍪 Đăng nhập bằng cookie</button>
         <span class="spacer"></span>
         <button id="ae-save" class="primary">Lưu</button><button id="ae-cancel">Huỷ</button>
       </div>

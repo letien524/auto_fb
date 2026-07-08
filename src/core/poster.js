@@ -238,7 +238,7 @@ class Poster {
       }
       const text = [post.content, post.link].filter(Boolean).join('\n\n');
       await editor.click();
-      await this._typeHuman(page, text, opts.typeMin, opts.typeMax);
+      await this._typeHuman(page, text, opts.typeMin, opts.typeMax, opts.typeMode);
       await sleep(rand(1200, 2200));
 
       // 3) Đính kèm ảnh/video (nếu có)
@@ -269,6 +269,11 @@ class Poster {
       step('Lấy link bài');
       if (await this._isPendingApproval(page)) {
         return { ok: true, message: 'Đăng thành công (bài đang chờ nhóm phê duyệt — chưa có link).', url: '', pending: true };
+      }
+
+      // Tạm bỏ qua lấy link (opts.skipLink) — kết thúc ngay sau khi đăng, không mở "Chia sẻ".
+      if (opts.skipLink) {
+        return { ok: true, message: 'Đăng thành công (đã bỏ qua lấy link).', url: '' };
       }
 
       // Lấy link: ưu tiên "Chia sẻ → Sao chép liên kết" (link chuẩn FB), fallback quét DOM.
@@ -448,14 +453,19 @@ class Poster {
     }
   }
 
-  async _typeHuman(page, text, delayMin = 8, delayMax = 30) {
-    // gõ theo từng đoạn để tự nhiên hơn và giữ được xuống dòng.
-    // Tốc độ (ms/ký tự) lấy từ cài đặt: càng lớn càng chậm/tự nhiên.
+  async _typeHuman(page, text, delayMin = 8, delayMax = 30, mode = 'type') {
+    // Nhập nội dung theo từng dòng, giữ xuống dòng bằng Shift+Enter.
+    // mode='paste'  → chèn tức thì cả dòng bằng insertText (giống dán, không delay).
+    // mode='type'   → giả lập gõ từng ký tự với delay ngẫu nhiên [lo,hi] ms/ký tự.
+    const paste = mode === 'paste';
     const lo = Number.isFinite(delayMin) ? delayMin : 8;
     const hi = Number.isFinite(delayMax) ? Math.max(delayMax, lo) : Math.max(30, lo);
     const lines = String(text).split('\n');
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i]) await page.keyboard.type(lines[i], { delay: rand(lo, hi) });
+      if (lines[i]) {
+        if (paste) await page.keyboard.insertText(lines[i]);
+        else await page.keyboard.type(lines[i], { delay: rand(lo, hi) });
+      }
       if (i < lines.length - 1) {
         await page.keyboard.down('Shift');
         await page.keyboard.press('Enter');
@@ -522,7 +532,7 @@ class Poster {
 
       if (comment.enabled && (comment.text || '').trim()) {
         step('Bình luận');
-        const ok = await this._comment(page, comment.text, opts.typeMin, opts.typeMax);
+        const ok = await this._comment(page, comment.text, opts.typeMin, opts.typeMax, opts.typeMode);
         out.commented = ok;
         if (!ok) out.message = (out.message ? out.message + ' · ' : '') + 'Không tìm thấy ô bình luận';
       }
@@ -570,13 +580,13 @@ class Poster {
   }
 
   /** Gõ 1 bình luận vào ô bình luận của bài rồi gửi (Enter). */
-  async _comment(page, text, typeMin, typeMax) {
+  async _comment(page, text, typeMin, typeMax, typeMode) {
     try { await page.mouse.wheel(0, 600); await sleep(700); } catch (_) {}
     const box = await this._first(page, SELECTORS.commentBox, 8000);
     if (!box) return false;
     await box.click();
     await sleep(rand(600, 1200));
-    await this._typeHuman(page, String(text), typeMin, typeMax);
+    await this._typeHuman(page, String(text), typeMin, typeMax, typeMode);
     await sleep(rand(800, 1500));
     await page.keyboard.press('Enter');
     await sleep(rand(1600, 2800));

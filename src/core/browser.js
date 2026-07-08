@@ -30,6 +30,68 @@ function parseProxy(str) {
   return proxy;
 }
 
+/** Chuẩn hoá giá trị sameSite về đúng dạng Playwright chấp nhận. */
+function mapSameSite(v) {
+  const s = String(v == null ? '' : v).toLowerCase();
+  if (s === 'no_restriction' || s === 'none') return 'None';
+  if (s === 'strict') return 'Strict';
+  if (s === 'lax') return 'Lax';
+  return 'Lax'; // 'unspecified'/khác → Lax (mặc định của Chrome)
+}
+
+/**
+ * Chuẩn hoá 1 cookie (từ tiện ích trình duyệt) về object cho `context.addCookies`.
+ * Chỉ nhận cookie thuộc domain facebook. Trả về null nếu không hợp lệ.
+ */
+function normalizeCookie(c) {
+  if (!c || !c.name || c.value == null) return null;
+  let domain = String(c.domain || '.facebook.com').trim();
+  if (!/facebook\.com$/i.test(domain.replace(/^\./, ''))) return null; // bỏ cookie ngoài facebook
+  const out = {
+    name: String(c.name),
+    value: String(c.value),
+    domain,
+    path: c.path || '/',
+    secure: c.secure != null ? !!c.secure : true,
+    httpOnly: !!c.httpOnly,
+    sameSite: mapSameSite(c.sameSite)
+  };
+  if (out.sameSite === 'None') out.secure = true; // Playwright yêu cầu secure khi SameSite=None
+  const exp = c.expires != null ? c.expires : c.expirationDate;
+  if (typeof exp === 'number' && isFinite(exp) && exp > 0 && !c.session) out.expires = Math.floor(exp);
+  return out;
+}
+
+/**
+ * Phân tích chuỗi cookie do user dán vào. Hỗ trợ 3 định dạng:
+ *  1) JSON array (Cookie-Editor / EditThisCookie): [{name,value,domain,...}]
+ *  2) JSON object có khoá `cookies` (J2TEAM Cookies): {"url":...,"cookies":[...]}
+ *  3) Chuỗi header: "c_user=100...; xs=...; datr=..."
+ * Trả về mảng cookie đã chuẩn hoá cho `context.addCookies`.
+ */
+function parseCookieInput(raw) {
+  if (!raw || typeof raw !== 'string') return [];
+  const text = raw.trim();
+  if (!text) return [];
+  try {
+    const j = JSON.parse(text);
+    const arr = Array.isArray(j) ? j : (j && Array.isArray(j.cookies) ? j.cookies : null);
+    if (arr) return arr.map(normalizeCookie).filter(Boolean);
+  } catch (_) { /* không phải JSON → thử dạng header bên dưới */ }
+  const out = [];
+  for (const part of text.split(/;\s*|[\r\n]+/)) {
+    const seg = part.trim();
+    if (!seg) continue;
+    const i = seg.indexOf('=');
+    if (i <= 0) continue;
+    const name = seg.slice(0, i).trim();
+    const value = seg.slice(i + 1).trim();
+    const nc = normalizeCookie({ name, value });
+    if (nc) out.push(nc);
+  }
+  return out;
+}
+
 /**
  * Quản lý phiên trình duyệt theo từng tài khoản bằng Playwright
  * (`launchPersistentContext`), KÈM các tinh chỉnh để giống trình duyệt thật:
@@ -46,28 +108,25 @@ const REAL_ARGS = [
   '--no-first-run',
   '--no-default-browser-check',
   '--disable-infobars',
-  '--disable-features=Translate,IsolateOrigins,site-per-process',
+  // ⚠️ KHÔNG tắt site-per-process/IsolateOrigins: captcha của Facebook nằm trong iframe
+  // khác origin; tắt cách ly iframe làm hỏng/lặp luồng captcha và là dấu hiệu bot.
+  '--disable-features=Translate',
   '--start-maximized'
 ];
 
 // Chạy trong ngữ cảnh trang, trước khi web tải — che các dấu vết automation.
+// ⚠️ CHỈ patch những gì KHỚP với thực tế của Chrome thật. Không giả mạo plugins/WebGL:
+// với Chrome thật, giá trị giả (plugins=[1,2,3,4,5], WebGL vendor cứng "Intel Inc.") sẽ
+// MÂU THUẪN với fingerprint thật của máy → Facebook đối chiếu phát hiện bot → captcha lặp.
+// (webdriver=false thực chất đã được bảo đảm bởi --disable-blink-features=AutomationControlled;
+//  giữ lại đây như lớp an toàn, và nó vẫn khớp thực tế.)
 const STEALTH_INIT = () => {
   try { Object.defineProperty(navigator, 'webdriver', { get: () => false }); } catch (e) {}
-  try { Object.defineProperty(navigator, 'languages', { get: () => ['vi-VN', 'vi', 'en-US', 'en'] }); } catch (e) {}
-  try { Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] }); } catch (e) {}
   try { window.chrome = window.chrome || { runtime: {} }; } catch (e) {}
   try {
     const q = navigator.permissions && navigator.permissions.query;
     if (q) navigator.permissions.query = (p) =>
       (p && p.name === 'notifications') ? Promise.resolve({ state: Notification.permission }) : q(p);
-  } catch (e) {}
-  try {
-    const gp = WebGLRenderingContext.prototype.getParameter;
-    WebGLRenderingContext.prototype.getParameter = function (p) {
-      if (p === 37445) return 'Intel Inc.';          // UNMASKED_VENDOR_WEBGL
-      if (p === 37446) return 'Intel Iris OpenGL Engine'; // UNMASKED_RENDERER_WEBGL
-      return gp.call(this, p);
-    };
   } catch (e) {}
 };
 
@@ -141,19 +200,49 @@ class BrowserManager {
     return new Promise((resolve) => context.on('close', () => resolve({ ok: true })));
   }
 
-  /** Kiểm tra account đã đăng nhập chưa (mở nhanh rồi đóng). */
+  /**
+   * Kiểm tra account đã đăng nhập chưa — đọc cookie `c_user` (id người dùng FB, chỉ có khi
+   * đã đăng nhập) NGAY TRONG PROFILE, KHÔNG tải trang Facebook nào.
+   * ⚠️ Trước đây hàm này `goto('/me')` bằng headless → Facebook thấy phiên "HeadlessChrome"
+   * trên cùng profile và có thể bắt xác minh lại (checkpoint/captcha lặp). Đọc cookie tránh
+   * hoàn toàn rủi ro đó và cũng nhanh + đáng tin cậy hơn.
+   */
   async checkLogin(accountId) {
     const wasOpen = this._open.has(accountId);
     try {
       const context = await this.launch(accountId, { headless: true });
-      const page = await this.getPage(context);
-      await page.goto('https://www.facebook.com/me', { waitUntil: 'domcontentloaded', timeout: 30000 });
-      const loggedIn = !/login|checkpoint/i.test(page.url());
+      const cookies = await context.cookies('https://www.facebook.com');
+      const loggedIn = cookies.some(c => c.name === 'c_user' && c.value);
       if (!wasOpen) await this.close(accountId);
       return loggedIn;
     } catch (e) {
       if (!wasOpen) await this.close(accountId).catch(() => {});
       return false;
+    }
+  }
+
+  /**
+   * Nhập cookie đăng nhập vào profile của account (bỏ qua nhập mật khẩu/captcha).
+   * Nạp cookie vào persistent context (không tải trang FB) rồi lưu vào profile; lần mở
+   * trình duyệt sau sẽ tự đăng nhập. Trả về `loggedIn=true` nếu có cookie `c_user`.
+   * @returns {Promise<{ok:boolean,count:number,loggedIn:boolean,error?:string}>}
+   */
+  async importCookies(accountId, raw) {
+    const cookies = parseCookieInput(raw);
+    if (!cookies.length) {
+      return { ok: false, count: 0, loggedIn: false, error: 'Không đọc được cookie hợp lệ (kiểm tra lại nội dung dán vào).' };
+    }
+    const wasOpen = this._open.has(accountId);
+    try {
+      const context = await this.launch(accountId, { headless: true });
+      await context.addCookies(cookies);
+      const now = await context.cookies('https://www.facebook.com');
+      const loggedIn = now.some(c => c.name === 'c_user' && c.value);
+      if (!wasOpen) await this.close(accountId);
+      return { ok: true, count: cookies.length, loggedIn };
+    } catch (e) {
+      if (!wasOpen) await this.close(accountId).catch(() => {});
+      return { ok: false, count: 0, loggedIn: false, error: e && e.message ? e.message : String(e) };
     }
   }
 
@@ -254,4 +343,4 @@ class BrowserManager {
   }
 }
 
-module.exports = { BrowserManager, parseProxy };
+module.exports = { BrowserManager, parseProxy, parseCookieInput };
