@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('api', {
   removeCampaign: (id) => ipcRenderer.invoke('campaign:remove', id),
   duplicateCampaign: (id) => ipcRenderer.invoke('campaign:duplicate', id),
   runStoredCampaign: (id) => ipcRenderer.invoke('campaign:run', id),
+  continueCampaign: (id) => ipcRenderer.invoke('campaign:continue', id),      // chạy tiếp campaign dở dang
+  listInterruptedCampaigns: () => ipcRenderer.invoke('campaign:interrupted'),
   generateCampaign: (id) => ipcRenderer.invoke('campaign:generate', id),
   updateCampaignContent: (id, variations) => ipcRenderer.invoke('campaign:updateContent', { id, variations }),
 

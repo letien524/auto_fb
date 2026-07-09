@@ -371,6 +371,21 @@
     </div>
   </div>
 
+  <!-- Thông báo campaign bị gián đoạn (hiện lúc mở app) -->
+  <div id="modal-interrupted" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-head"><b>⏸ Chiến dịch bị gián đoạn</b><button class="modal-x" data-close>✕</button></div>
+      <p class="hint">Các chiến dịch dưới đây chưa chạy xong. Trạng thái từng bài được giữ nguyên —
+        <b>Chạy tiếp</b> chỉ xử lý những bài chưa đăng, không đăng lại bài đã thành công.</p>
+      <div id="itr-list" class="itr-list"></div>
+      <div class="modal-foot">
+        <label class="itr-mute"><input type="checkbox" id="itr-mute" /> Không hiện thông báo này ở lần sau</label>
+        <span class="spacer"></span>
+        <button data-close>Để sau</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Chọn loại campaign khi bấm "New campaign" -->
   <div id="modal-camp-type" class="modal hidden">
     <div class="modal-box modal-narrow">
@@ -552,18 +567,6 @@
       <div id="pf-list" class="post-picker" style="max-height:52vh"></div>
       <div id="pf-pager" class="pager"></div>
       <div class="modal-foot"><span class="spacer"></span><button class="primary" id="pf-done">Xong</button></div>
-    </div>
-  </div>
-
-  <!-- Thêm bài viết (mở từ popup chọn bài) -->
-  <div id="modal-addpost" class="modal hidden">
-    <div class="modal-box">
-      <div class="modal-head"><b>Thêm bài viết</b><button class="modal-x" id="ap-x">✕</button></div>
-      <input id="ap-title" placeholder="Tiêu đề nội bộ (để bạn dễ nhận biết)" style="width:100%;margin-bottom:6px" />
-      <textarea id="ap-content" rows="6" placeholder="Nội dung bài đăng..." style="width:100%"></textarea>
-      <input id="ap-link" placeholder="Link đính kèm (tuỳ chọn)" style="width:100%;margin:6px 0" />
-      <div class="row"><button id="ap-pick">🖼 Chọn ảnh/video</button><span id="ap-media" class="hint">Chưa chọn media</span></div>
-      <div class="modal-foot"><span class="spacer"></span><button id="ap-save" class="primary">Lưu bài viết</button><button id="ap-cancel">Huỷ</button></div>
     </div>
   </div>
 

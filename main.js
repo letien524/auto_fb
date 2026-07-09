@@ -81,10 +81,7 @@ function skipRemaining(st, fromIndex, reason) {
   let n = 0;
   for (let k = fromIndex; k < st.list.length; k++) {
     const it = st.list[k];
-    if (it && it.historyId) {
-      const r = store.update('history', it.historyId, { status: 'skipped', error: reason });
-      if (r) emitToRenderer('history:rec', r);
-    }
+    if (it && it.historyId) setHistory(it.historyId, { status: 'skipped', step: 'Bỏ qua', error: reason });
     n++;
   }
   st.skipped = (st.skipped || 0) + n;
@@ -148,7 +145,7 @@ async function runPosting({ account, post, groups, scheduleId, variations }) {
     emitToRenderer('posting:progress', { current: i + 1, total: groups.length, groupName: group.name, accountId: account.id, historyId: historyIds[i] });
     try {
       const [typeMin, typeMax] = typingRange();
-      const res = await poster.postToGroup(account, group, effPost, { headless: settings.headless, typeMin, typeMax, typeMode: typeModeOf(), skipLink: true }); // TẠM THỜI bỏ qua lấy link bài
+      const res = await poster.postToGroup(account, group, effPost, { headless: settings.headless, typeMin, typeMax, typeMode: typeModeOf() });
       if (res.ok) {
         ok++;
         logger.success(`✔ ${group.name}: ${res.message}`, {
@@ -223,7 +220,97 @@ async function runCampaign({ accountIds, groupIds, postId, variations, spin, sch
     return;
   }
 
-  // gom theo tài khoản (mỗi tài khoản = 1 worker chạy SONG SONG)
+  // Lần chạy mới => runId mới. Tiền tạo lịch sử 'pending' (tự chứa link/media để chạy tiếp/chạy lại được).
+  const runId = Store.id('run');
+  for (const it of items) {
+    it.effContent = it.variation != null ? it.variation : (post.content || '');
+    it.link = post.link || '';
+    it.media = post.media || [];
+    it.postTitle = post.title || '';
+    const rec = store.addHistory({
+      campaignId: campaignId || null, runId,
+      postTitle: it.postTitle, content: it.effContent,
+      accountId: it.account.id, accountName: it.account.name,
+      groupId: it.group.id, groupName: it.group.name, groupUrl: it.group.url,
+      link: it.link, media: it.media,
+      postUrl: '', status: 'pending', step: 'Chờ đăng'
+    });
+    it.historyId = rec.id;
+    emitToRenderer('history:rec', rec);
+  }
+  if (campaignId) {
+    updateCampaign(campaignId, {
+      status: 'processing', lastRun: new Date().toISOString(), runId,
+      stats: campaignStats(campaignId, runId)
+    });
+  }
+
+  return runItems({
+    items, campaignId, runId, scheduleId,
+    postTitle: post.title || '(không tiêu đề)',
+    spin: !!spin,                   // bật => mỗi nhóm tự sinh nội dung AI ngay trong luồng (không review)
+    spinSource: post.content || '', // nội dung gốc để AI viết lại
+    media: post.media || [], link: post.link || '',
+    logStart: `Bắt đầu đăng "${post.title || post.id}" bằng ${accounts.length} tài khoản (song song) lên ${items.length} nhóm.`,
+    logDone: (ok, fail, total) => `Hoàn tất: ${ok} thành công, ${fail} lỗi trên ${total} nhóm.`
+  });
+}
+
+/**
+ * CHẠY TIẾP một chiến dịch bị gián đoạn (tắt app / bấm Dừng / chạm giới hạn an toàn).
+ * Chỉ nhận những bài CHƯA xử lý xong (`pending` + `processing`) của ĐÚNG lần chạy đó và
+ * dùng lại chính bản ghi history cũ => các bài `success`/`failed` giữ nguyên trạng thái.
+ *
+ * ⚠️ Bài đang ở `processing` lúc gián đoạn có thể đã lên Facebook rồi mà app chưa kịp ghi nhận;
+ * chạy tiếp sẽ đăng lại bài đó. Cảnh báo này được hiện cho người dùng ở banner gián đoạn.
+ */
+async function resumeCampaign(campaignId) {
+  if (currentCampaign && currentCampaign.running) return { ok: false, busy: true, error: 'Đang có chiến dịch chạy.' };
+  const c = store.get('campaigns', campaignId);
+  if (!c) return { ok: false, error: 'Không tìm thấy campaign.' };
+  const runId = c.runId || null;
+
+  // history được unshift (mới nhất lên đầu) => đảo lại để chạy đúng thứ tự nhóm ban đầu
+  const recs = store.list('history').filter(h =>
+    h.campaignId === campaignId && (!runId || h.runId === runId) &&
+    (h.status === 'pending' || h.status === 'processing')
+  ).slice().reverse();
+
+  let skipAcc = 0, skipUrl = 0;
+  const items = [];
+  for (const h of recs) {
+    const account = store.get('accounts', h.accountId);
+    if (!account) { skipAcc++; continue; }
+    if (!h.groupUrl || !/^https?:\/\//i.test(h.groupUrl)) { skipUrl++; continue; }
+    items.push({
+      account, group: { id: h.groupId, name: h.groupName, url: h.groupUrl },
+      historyId: h.id, effContent: h.content || '', link: h.link || '', media: h.media || [], postTitle: h.postTitle || ''
+    });
+  }
+  if (!items.length) {
+    updateCampaign(campaignId, { status: 'done', stats: campaignStats(campaignId, runId) });
+    logger.info(`"${c.name}": không còn bài nào chưa đăng.`);
+    return { ok: true, total: 0 };
+  }
+
+  const retry = recs.filter(h => h.status === 'processing').length;
+  updateCampaign(campaignId, { status: 'processing', lastRun: new Date().toISOString() });
+  return runItems({
+    items, campaignId, runId, scheduleId: null,
+    postTitle: c.name || '(không tên)', spin: false, spinSource: '',
+    logStart: `Chạy tiếp "${c.name}": còn ${items.length} bài.`
+      + (retry ? ` (${retry} bài đang đăng dở lúc gián đoạn — sẽ thử đăng lại)` : '')
+      + (skipAcc || skipUrl ? ` (bỏ qua ${skipAcc} do tài khoản đã xoá, ${skipUrl} do thiếu URL)` : ''),
+    logDone: (ok, fail, total) => `Chạy tiếp xong: ${ok} thành công, ${fail} lỗi / ${total}.`
+  });
+}
+
+/**
+ * LÕI CHẠY dùng chung: nhận các item ĐÃ CÓ `historyId`, gom theo tài khoản (mỗi tài khoản
+ * 1 worker chạy song song), theo dõi pause/stop, tính lại thống kê sau mỗi thay đổi.
+ * Dùng cho: chạy campaign mới · chạy tiếp campaign gián đoạn · chạy lại bài đã chọn.
+ */
+async function runItems({ items, campaignId, runId, scheduleId, postTitle, spin, spinSource, media, link, logStart, logDone }) {
   const byAcc = new Map();
   items.forEach(it => {
     if (!byAcc.has(it.account.id)) byAcc.set(it.account.id, []);
@@ -233,49 +320,27 @@ async function runCampaign({ accountIds, groupIds, postId, variations, spin, sch
 
   // Controller: theo dõi + điều khiển (pause/resume/stop) toàn bộ & từng tài khoản
   const campaign = {
-    running: true, pausedAll: false, stoppedAll: false, total, scheduleId, campaignId: campaignId || null,
-    spin: !!spin, // bật => mỗi nhóm tự sinh nội dung AI ngay trong luồng (không review)
-    spinSource: post.content || '', // nội dung gốc để AI viết lại
-    postTitle: post.title || '(không tiêu đề)', accounts: new Map()
+    running: true, pausedAll: false, stoppedAll: false, total,
+    scheduleId: scheduleId || null, campaignId: campaignId || null, runId: runId || null,
+    spin: !!spin, spinSource: spinSource || '', postTitle, accounts: new Map()
   };
   currentCampaign = campaign;
-  if (campaignId) updateCampaign(campaignId, { status: 'processing', lastRun: new Date().toISOString() });
 
-  // Tiền tạo lịch sử 'pending' (tự chứa link/media để có thể chạy lại) + khởi tạo trạng thái tài khoản
   for (const [accId, list] of byAcc) {
     const account = store.get('accounts', accId);
-    const st = {
-      accountId: accId, accountName: account.name, postTitle: post.title || '(không tiêu đề)',
+    campaign.accounts.set(accId, {
+      accountId: accId, accountName: account.name, postTitle,
       status: 'waiting', step: 'Chờ bắt đầu',
-      success: 0, failed: 0, pending: 0, skipped: 0, total: list.length,
-      currentGroupName: '', currentContent: '', currentMedia: post.media || [], currentLink: post.link || '',
+      success: 0, failed: 0, pending: list.length, skipped: 0, total: list.length,
+      currentGroupName: '', currentContent: '', currentMedia: media || [], currentLink: link || '',
       paused: false, stopped: false, list
-    };
-    campaign.accounts.set(accId, st);
-    for (const it of list) {
-      const effContent = it.variation != null ? it.variation : (post.content || '');
-      it.effContent = effContent;
-      it.link = post.link || '';
-      it.media = post.media || [];
-      it.postTitle = post.title || '';
-      const rec = store.addHistory({
-        campaignId: campaignId || null,
-        postTitle: it.postTitle, content: effContent,
-        accountId: accId, accountName: account.name,
-        groupId: it.group.id, groupName: it.group.name, groupUrl: it.group.url,
-        link: it.link, media: it.media,
-        postUrl: '', status: 'pending'
-      });
-      it.historyId = rec.id;
-      st.pending++;
-      emitToRenderer('history:rec', rec);
-    }
+    });
   }
 
   emitToRenderer('posting:start', { total });
   emitActivity(campaign);
   persistSession(campaign);
-  logger.info(`Bắt đầu đăng "${post.title || post.id}" bằng ${accounts.length} tài khoản (song song) lên ${total} nhóm.`, { scheduleId });
+  if (logStart) logger.info(logStart, { scheduleId });
 
   await Promise.all([...byAcc.keys()].map(accId => runAccountWorker(campaign, accId, scheduleId)));
 
@@ -285,9 +350,14 @@ async function runCampaign({ accountIds, groupIds, postId, variations, spin, sch
   const fail = vals.reduce((s, a) => s + a.failed, 0);
   emitActivity(campaign);
   persistSession(campaign);
-  logger.info(`Hoàn tất: ${ok} thành công, ${fail} lỗi trên ${total} nhóm.`, { scheduleId });
+  if (logDone) logger.info(logDone(ok, fail, total), { scheduleId });
   emitToRenderer('posting:done', { ok, fail, total });
-  if (campaignId) updateCampaign(campaignId, { status: campaign.stoppedAll ? 'stopped' : 'done', stats: { ok, fail, total } });
+
+  if (campaignId) {
+    const stats = syncStats(campaignId, runId);
+    // Còn bài chưa xử lý (bị dừng giữa chừng) => 'stopped' để nút "Chạy tiếp" xuất hiện.
+    updateCampaign(campaignId, { status: (campaign.stoppedAll || hasUnfinished(stats)) ? 'stopped' : 'done', stats });
+  }
   if (currentCampaign === campaign) currentCampaign = null;
   return { ok, fail, total };
 }
@@ -323,43 +393,14 @@ async function rerunSelected(ids) {
     return { ok: true, total: 0 };
   }
 
-  const byAcc = new Map();
-  items.forEach(it => { if (!byAcc.has(it.account.id)) byAcc.set(it.account.id, []); byAcc.get(it.account.id).push(it); });
-  const total = items.length;
-
-  const campaign = {
-    running: true, pausedAll: false, stoppedAll: false, total, scheduleId: null,
-    spin: false, spinSource: '', postTitle: 'Chạy lại bài đã chọn', accounts: new Map()
-  };
-  currentCampaign = campaign;
-  for (const [accId, list] of byAcc) {
-    const account = store.get('accounts', accId);
-    campaign.accounts.set(accId, {
-      accountId: accId, accountName: account.name, postTitle: 'Chạy lại bài đã chọn',
-      status: 'waiting', step: 'Chờ bắt đầu',
-      success: 0, failed: 0, pending: list.length, skipped: 0, total: list.length,
-      currentGroupName: '', currentContent: '', currentMedia: [], currentLink: '',
-      paused: false, stopped: false, list
-    });
-  }
-
-  emitToRenderer('posting:start', { total });
-  emitActivity(campaign);
-  persistSession(campaign);
-  logger.info(`Chạy lại ${total} bài đã chọn bằng ${byAcc.size} tài khoản.` + (skipAcc || skipUrl ? ` (bỏ qua ${skipAcc} do tài khoản đã xoá, ${skipUrl} do thiếu URL)` : ''));
-
-  await Promise.all([...byAcc.keys()].map(accId => runAccountWorker(campaign, accId, null)));
-
-  campaign.running = false;
-  const vals = [...campaign.accounts.values()];
-  const ok = vals.reduce((s, a) => s + a.success, 0);
-  const fail = vals.reduce((s, a) => s + a.failed, 0);
-  emitActivity(campaign);
-  persistSession(campaign);
-  logger.info(`Chạy lại xong: ${ok} thành công, ${fail} lỗi / ${total}.`);
-  emitToRenderer('posting:done', { ok, fail, total });
-  if (currentCampaign === campaign) currentCampaign = null;
-  return { ok: true, total };
+  const nAcc = new Set(items.map(it => it.account.id)).size;
+  await runItems({
+    items, campaignId: null, runId: null, scheduleId: null,
+    postTitle: 'Chạy lại bài đã chọn', spin: false, spinSource: '',
+    logStart: `Chạy lại ${items.length} bài đã chọn bằng ${nAcc} tài khoản.` + (skipAcc || skipUrl ? ` (bỏ qua ${skipAcc} do tài khoản đã xoá, ${skipUrl} do thiếu URL)` : ''),
+    logDone: (ok, fail, total) => `Chạy lại xong: ${ok} thành công, ${fail} lỗi / ${total}.`
+  });
+  return { ok: true, total: items.length };
 }
 
 /** Worker cho 1 tài khoản: đăng lần lượt các item của nó, tôn trọng pause/stop.
@@ -400,13 +441,13 @@ async function runAccountWorker(campaign, accId, scheduleId) {
     st.currentContent = it.effContent;
     st.step = 'Bắt đầu';
     st.pending = Math.max(0, st.pending - 1);
-    const procRec = store.update('history', it.historyId, { status: 'processing' });
-    if (procRec) emitToRenderer('history:rec', procRec);
+    setHistory(it.historyId, { status: 'processing', step: 'Bắt đầu', error: '' });
     emitActivity(campaign);
 
     // Bước "Tạo nội dung AI" (nếu bật): mỗi nhóm 1 bản khác nhau, KHÔNG review, tự đăng.
     if (campaign.spin) {
       st.step = 'Tạo nội dung AI';
+      setHistoryStep(it.historyId, st.step);
       emitActivity(campaign);
       const src = campaign.spinSource || '';
       try {
@@ -427,28 +468,25 @@ async function runAccountWorker(campaign, accId, scheduleId) {
       const [typeMin, typeMax] = typingRange();
       const res = await poster.postToGroup(account, it.group, effPost, {
         headless: store.getSettings().headless, typeMin, typeMax, typeMode: typeModeOf(),
-        skipLink: true, // TẠM THỜI bỏ qua lấy link bài
-        onStep: (stp) => { st.step = stp; emitActivity(campaign); }
+        // step được ghi xuống store liên tục => tắt app giữa chừng vẫn biết bài dừng ở bước nào
+        onStep: (stp) => { st.step = stp; setHistoryStep(it.historyId, stp); emitActivity(campaign); }
       });
       if (res.ok) {
         st.success++;
         // poster trả về link bài THẬT hoặc rỗng (không trả URL nhóm) => dùng thẳng
-        const patch = { status: 'success', postUrl: res.url || '' };
+        const patch = { status: 'success', postUrl: res.url || '', step: 'Đã đăng' };
         if (res.pending) patch.note = 'Chờ nhóm phê duyệt (chưa có link)';
         else if (!res.url) patch.note = 'Chưa lấy được link bài';
-        const r = store.update('history', it.historyId, patch);
-        if (r) emitToRenderer('history:rec', r);
+        setHistory(it.historyId, patch);
         logger.success(`✔ [${account.name}] ${it.group.name}: ${res.message}`, { accountId: accId, groupId: it.group.id, groupName: it.group.name, scheduleId });
       } else {
         st.failed++;
-        const r = store.update('history', it.historyId, { status: 'failed', error: res.message || 'Đăng thất bại', screenshot: res.screenshot || '' });
-        if (r) emitToRenderer('history:rec', r);
+        setHistory(it.historyId, { status: 'failed', step: 'Lỗi', error: res.message || 'Đăng thất bại', screenshot: res.screenshot || '' });
         logger.error(`✗ [${account.name}] ${it.group.name}: ${res.message}`, { accountId: accId, groupId: it.group.id, groupName: it.group.name, scheduleId, screenshot: res.screenshot });
       }
     } catch (e) {
       st.failed++;
-      const r = store.update('history', it.historyId, { status: 'failed', error: (e && e.message) ? e.message : String(e) });
-      if (r) emitToRenderer('history:rec', r);
+      setHistory(it.historyId, { status: 'failed', step: 'Lỗi', error: (e && e.message) ? e.message : String(e) });
       logger.error(`✗ [${account.name}] ${it.group.name}: ${e && e.message}`, { accountId: accId, groupName: it.group.name, scheduleId });
     }
     emitActivity(campaign);
@@ -509,7 +547,17 @@ function persistSession(campaign) {
   if (!campaign.running) status = 'done';
   else if (campaign.stoppedAll) status = 'stopped';
   else if (campaign.pausedAll) status = 'paused';
-  store.saveSession({ active: campaign.running, status, total: campaign.total, done, postTitle: campaign.postTitle || '', accounts });
+  // Danh sách bài CỦA ĐÚNG LƯỢT CHẠY NÀY. Không có nó, banner "Tiếp tục đăng" phải đếm toàn bộ
+  // history `pending` mọi thời điểm => luôn dính các bản ghi mồ côi của những lần chạy cũ.
+  const historyIds = [];
+  for (const a of campaign.accounts.values()) {
+    for (const it of (a.list || [])) if (it.historyId) historyIds.push(it.historyId);
+  }
+  store.saveSession({
+    active: campaign.running, status, total: campaign.total, done,
+    postTitle: campaign.postTitle || '', campaignId: campaign.campaignId || null,
+    historyIds, accounts
+  });
 }
 
 /** Điều khiển chiến dịch. accountId rỗng = áp dụng cho TẤT CẢ tài khoản. */
@@ -539,6 +587,57 @@ function updateCampaign(id, patch) {
   const c = store.update('campaigns', id, Object.assign({}, patch, { updatedAt: new Date().toISOString() }));
   if (c) emitToRenderer('campaign:changed', c);
   return c;
+}
+
+// ===================== THỐNG KÊ CHIẾN DỊCH =====================
+// Nguồn sự thật DUY NHẤT là các bản ghi `history` của lần chạy hiện tại (`runId`).
+// Mỗi lần bấm "Chạy" (chạy mới) sinh 1 `runId` mới; "Chạy tiếp" dùng lại `runId` cũ nên
+// total/success/failed không bị nhân đôi, đồng thời lịch sử các lần chạy trước vẫn còn nguyên.
+const CAMP_STAT_KEYS = ['pending', 'processing', 'success', 'failed', 'skipped'];
+function campaignStats(campaignId, runId) {
+  const s = { total: 0, pending: 0, processing: 0, success: 0, failed: 0, skipped: 0 };
+  for (const h of store.list('history')) {
+    if (h.campaignId !== campaignId) continue;
+    if (runId && h.runId !== runId) continue;
+    s.total++;
+    const k = h.status === 'ok' ? 'success' : (h.status === 'fail' ? 'failed' : h.status);
+    if (CAMP_STAT_KEYS.indexOf(k) !== -1) s[k]++;
+  }
+  return s;
+}
+/** Tính lại thống kê rồi ghi vào campaign (kéo theo `campaign:changed` để UI tự cập nhật). */
+function syncStats(campaignId, runId) {
+  const stats = campaignStats(campaignId, runId);
+  if (campaignId) updateCampaign(campaignId, { stats });
+  return stats;
+}
+/** Còn bài chưa xử lý xong => campaign có thể "Chạy tiếp". */
+function hasUnfinished(stats) { return (stats.pending + stats.processing) > 0; }
+
+/**
+ * Các campaign dở dang: bị gián đoạn (tắt app khi đang chạy) hoặc bị dừng mà còn bài chưa đăng.
+ * Kèm thống kê để UI hiện "còn N bài".
+ */
+function interruptedCampaigns() {
+  return store.list('campaigns')
+    .filter(c => c.status === 'interrupted' || c.status === 'stopped')
+    .map(c => ({ id: c.id, name: c.name, status: c.status, interruptedAt: c.interruptedAt || null, stats: campaignStats(c.id, c.runId) }))
+    .filter(c => hasUnfinished(c.stats));
+}
+
+/** Cập nhật 1 bản ghi history + phát tới UI + tính lại thống kê của campaign chứa nó. */
+function setHistory(historyId, patch) {
+  const r = store.update('history', historyId, patch);
+  if (!r) return null;
+  emitToRenderer('history:rec', r);
+  if (r.campaignId) syncStats(r.campaignId, r.runId);
+  return r;
+}
+/** Ghi `step` (current_step) của 1 bài — gọi liên tục khi đang chạy, KHÔNG tính lại thống kê.
+ *  Nhờ ghi xuống store, khi app tắt/crash ta vẫn biết bài đó dừng ở bước nào. */
+function setHistoryStep(historyId, step) {
+  const r = store.update('history', historyId, { step });
+  if (r) emitToRenderer('history:rec', r);
 }
 
 /**
@@ -674,13 +773,14 @@ async function runSeeding(id) {
   if (!doReact && !(doComment && comments.length)) { updateCampaign(id, { status: 'error' }); logger.error('Seeding: cần bật thả cảm xúc hoặc có câu comment.'); emitToRenderer('posting:done', { ok: 0, fail: 0, total: 0 }); return { ok: false }; }
 
   const total = accounts.length * targets.length;
+  const runId = Store.id('run'); // mỗi lần seeding = 1 lượt chạy riêng => thống kê không cộng dồn
   const campaign = {
-    running: true, pausedAll: false, stoppedAll: false, total, scheduleId: null, campaignId: id,
+    running: true, pausedAll: false, stoppedAll: false, total, scheduleId: null, campaignId: id, runId,
     seeding: true, spin: false, spinSource: '',
     postTitle: `Seeding: ${c.name}`, accounts: new Map()
   };
   currentCampaign = campaign;
-  updateCampaign(id, { status: 'processing', lastRun: new Date().toISOString() });
+  updateCampaign(id, { status: 'processing', lastRun: new Date().toISOString(), runId });
 
   accounts.forEach((account, ai) => {
     // mỗi tài khoản seeding tất cả bài; comment lấy luân phiên, lệch theo tài khoản cho đa dạng
@@ -700,12 +800,12 @@ async function runSeeding(id) {
     // tiền tạo lịch sử 'pending' cho từng (tài khoản, bài)
     for (const it of list) {
       const rec = store.addHistory({
-        campaignId: id, kind: 'seeding',
+        campaignId: id, runId, kind: 'seeding',
         postTitle: `[Seeding] ${it.target.groupName || ''}`.trim(),
         content: it.comment || '', reaction: doReact ? it.reaction : '',
         accountId: account.id, accountName: account.name,
         groupId: it.target.groupId, groupName: it.target.groupName, groupUrl: it.target.url,
-        postUrl: it.target.url, status: 'pending'
+        postUrl: it.target.url, status: 'pending', step: 'Chờ xử lý'
       });
       it.historyId = rec.id;
       emitToRenderer('history:rec', rec);
@@ -727,7 +827,7 @@ async function runSeeding(id) {
   persistSession(campaign);
   logger.info(`Seeding xong: ${ok} thành công, ${fail} lỗi / ${total}.`);
   emitToRenderer('posting:done', { ok, fail, total });
-  updateCampaign(id, { status: campaign.stoppedAll ? 'stopped' : 'done', stats: { ok, fail, total } });
+  updateCampaign(id, { status: campaign.stoppedAll ? 'stopped' : 'done', stats: campaignStats(id, runId) });
   if (currentCampaign === campaign) currentCampaign = null;
   return { ok: true, total };
 }
@@ -1130,6 +1230,14 @@ function registerIpc() {
   ipcMain.handle('campaign:pause', (_e, accountId) => campaignControl('pause', accountId));
   ipcMain.handle('campaign:resume', (_e, accountId) => campaignControl('resume', accountId));
   ipcMain.handle('campaign:stop', (_e, accountId) => campaignControl('stop', accountId));
+  // Chạy TIẾP campaign bị gián đoạn/dừng giữa chừng (chỉ các bài chưa xử lý xong)
+  ipcMain.handle('campaign:continue', (_e, id) => {
+    if (currentCampaign && currentCampaign.running) return { ok: false, busy: true, error: 'Đang có chiến dịch chạy.' };
+    resumeCampaign(id); // chạy nền
+    return { ok: true, started: true };
+  });
+  // Danh sách campaign đang dở dang (để hiện thông báo lúc mở app)
+  ipcMain.handle('campaign:interrupted', () => interruptedCampaigns());
   ipcMain.handle('campaign:schedule', (_e, data) => {
     const sch = store.add('schedules', {
       id: Store.id('sch'),
@@ -1328,15 +1436,21 @@ function registerIpc() {
  * 'pending' để có thể đăng tiếp; đánh dấu snapshot phiên trước là 'interrupted' nếu chưa kết thúc.
  */
 function reconcileOnStartup() {
+  // ⚠️ KHÔNG đụng vào status của history: trạng thái từng bài (kể cả `processing` và `step`
+  // đang dở) phải được GIỮ NGUYÊN đúng thời điểm gián đoạn. "Chạy tiếp" sẽ xử lý tiếp từ đó.
   const orphans = store.list('history').filter(h => h.status === 'processing');
-  orphans.forEach(h => store.update('history', h.id, { status: 'pending', error: '' }));
   if (orphans.length) {
-    logger.warn(`Có ${orphans.length} bài đang đăng dở khi tắt app — đã chuyển về "chờ" để có thể đăng tiếp (bấm "Tiếp tục đăng").`);
+    logger.warn(`Có ${orphans.length} bài đang đăng dở khi tắt app — giữ nguyên trạng thái, bấm "Chạy tiếp" để xử lý tiếp.`);
   }
-  // Campaign kẹt ở trạng thái đang chạy khi tắt app => đưa về trạng thái ổn định.
+  // Campaign kẹt ở 'processing' khi tắt app => 'interrupted' (chạy tiếp được), 'generating' => 'pending'.
   store.list('campaigns').forEach(c => {
-    if (c.status === 'processing') store.update('campaigns', c.id, { status: 'stopped' });
-    else if (c.status === 'generating') store.update('campaigns', c.id, { status: 'pending' });
+    const patch = {};
+    if (c.status === 'processing') { patch.status = 'interrupted'; patch.interruptedAt = new Date().toISOString(); }
+    else if (c.status === 'generating') patch.status = 'pending';
+    // Tính lại thống kê từ history cho các campaign chạy theo runId (nguồn sự thật nằm ở history,
+    // `stats` chỉ là bản đệm để UI khỏi phải tự cộng). Campaign cũ (chưa có runId) giữ nguyên stats.
+    if (c.runId) patch.stats = campaignStats(c.id, c.runId);
+    if (Object.keys(patch).length) store.update('campaigns', c.id, patch);
   });
   const sess = store.getSession();
   if (sess && sess.active) {

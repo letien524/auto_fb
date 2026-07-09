@@ -65,6 +65,9 @@ function openModal(id) {
   const first = f.find(el => el.matches('input, textarea, select')) || f[0];
   if (first) setTimeout(() => { try { first.focus(); } catch (_) {} }, 30);
 }
+// Callback chạy 1 lần sau khi modal đóng (bằng nút, Esc hay bấm nền tối) — dùng để quay lại popup trước.
+const _modalOnClose = {};
+function onModalClose(id, fn) { _modalOnClose[id] = fn; }
 function closeModal(id) {
   const m = document.getElementById(id);
   if (!m) return;
@@ -74,6 +77,8 @@ function closeModal(id) {
     try { _modalLastFocus.focus(); } catch (_) {}
     _modalLastFocus = null;
   }
+  const cb = _modalOnClose[id];
+  if (cb) { delete _modalOnClose[id]; cb(); }
 }
 // đóng khi bấm nút có [data-close]
 document.addEventListener('click', (e) => {
@@ -171,7 +176,10 @@ function renderPostPage(opts) {
         <div class="post-card-content">${esc(p.content || '') || '(không có nội dung)'}</div>
         <div class="post-card-meta" style="margin-top:6px">${postMeta(p)}</div>
       </div>
-      <div class="pick-check">✓</div>
+      <div class="post-card-side">
+        <button class="mini" data-edit-pick="${p.id}" title="Sửa bài viết">✏ Sửa</button>
+        <div class="pick-check">✓</div>
+      </div>
     </div>`;
   }).join('') : '<p class="empty">Không có bài viết khớp.</p>';
 
@@ -344,7 +352,6 @@ $('#fa-go').addEventListener('click', async () => {
 });
 
 // ---- Bước 3: bài viết ----
-let apMedia = [];
 function renderMp() {
   const q = ($('#mp-search').value || '').toLowerCase();
   const rows = sortedPosts().filter(p => !q || (p.title + ' ' + p.content).toLowerCase().includes(q)).slice(0, 5); // 5 mới nhất
@@ -355,15 +362,25 @@ function renderMp() {
         <div class="post-card-content">${esc(p.content || '') || '(không có nội dung)'}</div>
         <div class="post-card-meta">${postMeta(p)}</div>
       </div>
-      <div class="pick-check">✓</div>
+      <div class="post-card-side">
+        <button class="mini" data-edit-pick="${p.id}" title="Sửa bài viết">✏ Sửa</button>
+        <div class="pick-check">✓</div>
+      </div>
     </div>`).join('')
     : '<span class="hint">Chưa có bài viết. Bấm “＋ Thêm bài viết”.</span>';
   const selPost = state.posts.find(p => p.id === wiz.postId);
   $('#mp-selected').textContent = selPost ? `Đang chọn: ${selPost.title || '(không tên)'}` : `Hiển thị 5 bài mới nhất`;
 }
 function openPostsModal() { $('#mp-search').value = ''; renderMp(); openModal('modal-posts'); }
+// Mở editor bài viết từ popup chọn bài; đóng editor (kể cả Esc) thì quay lại đúng popup vừa rời.
+function editFromPicker(id, fromModal, back) {
+  closeModal(fromModal);
+  openPostEditor(id, back);
+}
 $('#mp-search').addEventListener('input', renderMp);
 $('#mp-list').addEventListener('click', (e) => {
+  const ed = e.target.closest('[data-edit-pick]');
+  if (ed) { editFromPicker(ed.dataset.editPick, 'modal-posts', backToPicker); return; }
   const c = e.target.closest('[data-pick]');
   if (c) { wiz.postId = c.dataset.pick; renderMp(); updateWizard(); }
 });
@@ -380,34 +397,22 @@ $('#mp-full').addEventListener('click', () => {
 });
 $('#pf-search').addEventListener('input', (e) => { fullSearch = e.target.value; fullPage = 1; renderFullPosts(); });
 $('#pf-pager').addEventListener('click', (e) => { const b = e.target.closest('[data-pg]'); if (!b) return; fullPage += b.dataset.pg === 'next' ? 1 : -1; renderFullPosts(); });
-$('#pf-list').addEventListener('click', (e) => { const c = e.target.closest('[data-pick]'); if (c) { wiz.postId = c.dataset.pick; renderFullPosts(); updateWizard(); } });
+$('#pf-list').addEventListener('click', (e) => {
+  const ed = e.target.closest('[data-edit-pick]');
+  if (ed) { editFromPicker(ed.dataset.editPick, 'modal-postsfull', backToFull); return; }
+  const c = e.target.closest('[data-pick]');
+  if (c) { wiz.postId = c.dataset.pick; renderFullPosts(); updateWizard(); }
+});
 function backFromFull() { closeModal('modal-postsfull'); openModal('modal-posts'); renderMp(); }
 $('#pf-done').addEventListener('click', backFromFull);
 $('#pf-x').addEventListener('click', backFromFull);
 
-// Nút "Thêm bài viết": ẩn popup chọn bài, mở popup thêm bài; lưu xong quay lại popup chọn bài
-$('#mp-open-add').addEventListener('click', () => {
-  apMedia = [];
-  $('#ap-title').value = ''; $('#ap-content').value = ''; $('#ap-link').value = ''; $('#ap-media').textContent = 'Chưa chọn media';
-  closeModal('modal-posts');
-  openModal('modal-addpost');
-});
-$('#ap-pick').addEventListener('click', async () => {
-  apMedia = apMedia.concat(await window.api.pickMedia());
-  $('#ap-media').textContent = apMedia.length ? `${apMedia.length} file` : 'Chưa chọn media';
-});
-function backToPicker() { closeModal('modal-addpost'); openModal('modal-posts'); renderMp(); }
-$('#ap-cancel').addEventListener('click', backToPicker);
-$('#ap-x').addEventListener('click', backToPicker);
-$('#ap-save').addEventListener('click', async () => {
-  const content = $('#ap-content').value;
-  if (!content && !apMedia.length) return showError('Bài viết trống — cần nhập nội dung hoặc chọn ảnh/video.');
-  const p = await window.api.addPost({ title: $('#ap-title').value.trim(), content, link: $('#ap-link').value.trim(), media: apMedia });
-  wiz.postId = p.id; apMedia = [];
-  await refresh();
-  backToPicker();
-  updateWizard();
-});
+// Quay lại popup chọn bài / xem full sau khi đóng editor (editor đã tự đóng qua hook onModalClose).
+function backToPicker() { openModal('modal-posts'); renderMp(); updateWizard(); }
+function backToFull() { openModal('modal-postsfull'); renderFullPosts(); updateWizard(); }
+
+// Nút "Thêm bài viết": ẩn popup chọn bài, mở editor bài viết ở chế độ thêm mới
+$('#mp-open-add').addEventListener('click', () => editFromPicker(null, 'modal-posts', backToPicker));
 
 // ---- Bước 4: lịch ----
 function openScheduleModal() {
@@ -547,8 +552,15 @@ function seedTargetCount(campaignId) {
   return seen.size;
 }
 // Các campaign đăng bài có thể làm nguồn seeding
+/** Campaign nguồn để seeding: chỉ campaign đăng bài, MỚI NHẤT lên đầu (theo ngày tạo). */
 function seedSourceCampaigns() {
-  return (state.campaigns || []).filter(c => (c.type || 'post') === 'post');
+  return (state.campaigns || [])
+    .filter(c => (c.type || 'post') === 'post')
+    .sort((a, b) => campCreated(b) - campCreated(a));
+}
+function campCreated(c) {
+  const t = new Date(c.createdAt || 0).getTime();
+  return isNaN(t) ? 0 : t;
 }
 function updateSeedForm() {
   const accN = countExisting(seed.accountIds, 'accounts');
@@ -563,8 +575,9 @@ function updateSeedForm() {
 }
 function renderSeedSourceSelect() {
   const opts = seedSourceCampaigns();
+  // Kèm ngày tạo vì nhiều campaign hay trùng tên — đây là thứ để phân biệt.
   $('#sf-source').innerHTML = `<option value="">— Chọn campaign nguồn —</option>` +
-    opts.map(c => `<option value="${c.id}">${esc(c.name || '(không tên)')} — ${seedTargetCount(c.id)} bài</option>`).join('');
+    opts.map(c => `<option value="${c.id}">${esc(c.name || '(không tên)')} — ${seedTargetCount(c.id)} bài · tạo ${fmtFull(c.createdAt)}</option>`).join('');
   $('#sf-source').value = seed.sourceCampaignId || '';
 }
 // Kho câu comment (chế độ list)
@@ -833,8 +846,50 @@ const CAMP_STATUS = {
   processing: { label: 'Đang đăng…', cls: 'processing' },
   done:       { label: 'Hoàn tất', cls: 'done' },
   stopped:    { label: 'Đã dừng', cls: 'stopped' },
+  interrupted:{ label: 'Gián đoạn', cls: 'stopped' },
   error:      { label: 'Lỗi', cls: 'failed' }
 };
+
+// Thống kê 1 campaign. Chuẩn mới: {total,pending,processing,success,failed,skipped}.
+// Campaign cũ chỉ có {ok,fail,total} => quy đổi để không vỡ giao diện.
+function campStats(c) {
+  const s = c && c.stats;
+  if (!s) return null;
+  if (s.success == null && s.ok != null) {
+    return { total: s.total || 0, pending: 0, processing: 0, success: s.ok || 0, failed: s.fail || 0, skipped: 0 };
+  }
+  return { total: 0, pending: 0, processing: 0, success: 0, failed: 0, skipped: 0, ...s };
+}
+/** Campaign còn bài chưa xử lý xong => hiện nút "Chạy tiếp". */
+function campUnfinished(c) {
+  const s = campStats(c);
+  return !!s && (s.pending + s.processing) > 0;
+}
+/**
+ * Cảnh báo trước khi chạy tiếp. Bài kẹt ở `processing` có thể ĐÃ lên Facebook rồi mà app
+ * chưa kịp ghi nhận (tắt máy giữa chừng) — chạy tiếp sẽ đăng lại bài đó.
+ */
+function continueWarning(s) {
+  if (!s) return '';
+  const left = s.pending + s.processing;
+  let t = `Còn ${left} bài chưa đăng (${s.pending} chờ, ${s.processing} đang xử lý dở).\n`;
+  t += `Đã xong: ${s.success} thành công, ${s.failed} lỗi — sẽ giữ nguyên, không đăng lại.\n`;
+  if (s.processing) t += `\n⚠ ${s.processing} bài đang dở có thể đã đăng lên Facebook trước khi gián đoạn; chạy tiếp sẽ thử đăng lại (có thể trùng bài).\n`;
+  return t + '\n';
+}
+/** Dãy chip: tổng · chờ · đang xử lý · thành công · lỗi (ẩn chip = 0 cho gọn, luôn hiện tổng). */
+function statsChips(s) {
+  if (!s || !s.total) return '';
+  const chip = (cls, ic, n, title) => n ? `<span class="cstat ${cls}" title="${title}">${ic}${n}</span>` : '';
+  return `<span class="cstats">
+    <span class="cstat total" title="Tổng số bài sẽ đăng">Σ${s.total}</span>
+    ${chip('pending', '🕒', s.pending, 'Chờ đăng')}
+    ${chip('processing', '⏳', s.processing, 'Đang xử lý')}
+    ${chip('success', '✅', s.success, 'Thành công')}
+    ${chip('failed', '❌', s.failed, 'Lỗi')}
+    ${chip('skipped', '⤼', s.skipped, 'Bỏ qua')}
+  </span>`;
+}
 function campScheduleText(c) {
   const sc = c.schedule || {};
   if (sc.mode !== 'schedule') return '⚡ Đăng ngay';
@@ -857,7 +912,8 @@ function renderCampaigns() {
     const pct = isThis ? (lastActivity.percent || 0) : null;
     const busy = c.status === 'processing' || c.status === 'generating';
     const canRun = !running && !busy;
-    const stats = c.stats ? ` <span class="camp-stats">✅${c.stats.ok} ❌${c.stats.fail}</span>` : '';
+    const canContinue = !running && !busy && !isSeed && campUnfinished(c);
+    const stats = statsChips(campStats(c));
     const typeTag = isSeed ? '<span class="camp-type-tag seed">💬 Seeding</span>'
       : (c.aiMode ? '<span class="camp-ai-tag">✨ AI</span>' : '');
     const col4 = isSeed ? `${seedTargetCount(c.sourceCampaignId)} bài` : `${grpN} nhóm`;
@@ -876,7 +932,8 @@ function renderCampaigns() {
         ${pct != null ? `<div class="camp-prog"><div class="camp-prog-fill" style="width:${pct}%"></div></div><span class="cell-sub">${lastActivity.done}/${lastActivity.total} (${pct}%)</span>` : ''}
       </td>
       <td class="col-act-camp">
-        ${canRun ? `<button class="mini primary" data-camp-run="${c.id}" title="Chạy/Đăng ngay">▶ Chạy</button>` : ''}
+        ${canContinue ? `<button class="mini primary" data-camp-continue="${c.id}" title="Chạy tiếp các bài chưa đăng">⏭ Chạy tiếp</button>` : ''}
+        ${canRun ? `<button class="mini ${canContinue ? '' : 'primary'}" data-camp-run="${c.id}" title="Chạy lại từ đầu (tạo lượt chạy mới)">▶ Chạy</button>` : ''}
         ${isThis ? `<button class="mini danger" data-camp-stop="${c.id}" title="Dừng">⏹ Dừng</button>` : ''}
         <button class="mini" data-camp-detail="${c.id}" title="Xem danh sách bài viết & trạng thái">🔍 Chi tiết</button>
         <button class="mini" data-camp-edit="${c.id}" title="Sửa" ${busy ? 'disabled' : ''}>✏ Sửa</button>
@@ -903,8 +960,20 @@ $('#camp-table').addEventListener('click', async (e) => {
     if (r && r.busy) showError(r.error || 'Đang có chiến dịch chạy.');
     return;
   }
+  const cont = e.target.closest('[data-camp-continue]');
+  if (cont) {
+    const c = (state.campaigns || []).find(x => x.id === cont.dataset.campContinue);
+    if (!c) return;
+    if (warnNotLogged(c.accountIds || [])) return;
+    const s = campStats(c);
+    if (!confirm(continueWarning(s) + `Chạy tiếp campaign "${c.name}"?`)) return;
+    resetProgress();
+    const r = await window.api.continueCampaign(c.id);
+    if (r && r.busy) showError(r.error || 'Đang có chiến dịch chạy.');
+    return;
+  }
   const stop = e.target.closest('[data-camp-stop]');
-  if (stop) { if (confirm('Dừng campaign đang chạy? Các lượt chưa đăng sẽ bị bỏ.')) window.api.stopCampaign(); return; }
+  if (stop) { if (confirm('Dừng campaign đang chạy? Các lượt chưa đăng được giữ nguyên — bấm "Chạy tiếp" sau để đăng nốt.')) window.api.stopCampaign(); return; }
   const detail = e.target.closest('[data-camp-detail]');
   if (detail) { openCampaignDetail(detail.dataset.campDetail); return; }
   const edit = e.target.closest('[data-camp-edit]');
@@ -1002,7 +1071,7 @@ function renderCampaignDetail() {
      <span class="cd-sum-item">${aiText}</span>
      <span class="cd-sum-item">📍 ${posts.length} nhóm</span>
      <span class="cd-sum-item">👥 ${(c.accountIds || []).filter(id => state.accounts.some(a => a.id === id)).length} tài khoản</span>
-     ${c.stats ? `<span class="cd-sum-item">✅ ${c.stats.ok} · ❌ ${c.stats.fail}</span>` : ''}`;
+     ${statsChips(campStats(c))}`;
 
   $('#cd-table tbody').innerHTML = posts.map((p, i) => {
     // trạng thái từ lịch sử của ĐÚNG campaign + nhóm (bản ghi mới nhất)
@@ -1020,7 +1089,9 @@ function renderCampaignDetail() {
     if (!step && hist) {
       if (hist.status === 'success') step = hist.postUrl ? 'Đã đăng' : (hist.note || 'Đã đăng');
       else if (hist.status === 'failed') step = hist.error ? ('⚠ ' + hist.error) : 'Lỗi';
-      else if (hist.status === 'processing') step = 'Đang đăng…';
+      // Không chạy mà vẫn 'processing' => bài bị gián đoạn; `hist.step` là bước cuối đã lưu.
+      else if (hist.status === 'processing') step = hist.step ? `⏸ Gián đoạn tại: ${hist.step}` : 'Đang đăng…';
+      else if (hist.step) step = hist.step;
     }
     const link = hist && (hist.status === 'success' || hist.status === 'ok') && hist.postUrl
       ? ` <a class="his-link" data-cd-url="${esc(hist.postUrl)}">Mở link</a>` : '';
@@ -1065,7 +1136,7 @@ function renderSeedingDetail(c) {
      <span class="cd-sum-item">👥 ${(c.accountIds || []).filter(id => state.accounts.some(a => a.id === id)).length} TK</span>
      ${c.doReact !== false ? `<span class="cd-sum-item">❤️ ${esc(reactStr)}</span>` : ''}
      ${c.doComment ? `<span class="cd-sum-item">💬 ${(c.comments || []).length} câu (${c.commentMode === 'ai' ? 'AI' : 'kho'})</span>` : ''}
-     ${c.stats ? `<span class="cd-sum-item">✅ ${c.stats.ok} · ❌ ${c.stats.fail}</span>` : ''}`;
+     ${statsChips(campStats(c))}`;
 
   if (!recs.length) {
     $('#cd-table tbody').innerHTML = '';
@@ -1298,6 +1369,16 @@ window.api.onActivity((p) => {
 });
 
 // ---- Khôi phục trạng thái phiên trước (sau khi tắt/mở app) ----
+/**
+ * Bài chưa xử lý xong CỦA ĐÚNG LƯỢT CHẠY TRƯỚC (theo `session.historyIds`).
+ * Không được đếm toàn bộ history `pending`: các lần chạy cũ để lại bản ghi mồ côi,
+ * sẽ khiến banner "còn bài sót" hiện mãi dù chiến dịch vừa rồi đã xong sạch.
+ */
+function sessionUnfinished(sess) {
+  if (!sess || !Array.isArray(sess.historyIds)) return []; // snapshot cũ => không đoán bừa
+  const ids = new Set(sess.historyIds);
+  return (state.history || []).filter(h => ids.has(h.id) && (h.status === 'pending' || h.status === 'processing'));
+}
 function renderSession() {
   const sess = state.session;
   const running = !!(lastActivity && lastActivity.running);
@@ -1308,21 +1389,36 @@ function renderSession() {
   }
   // vẽ lại bảng tài khoản từ snapshot (không có controls vì không còn chạy)
   renderActivity({ running: false, pausedAll: false, accounts: sess.accounts });
-  const pendingN = (state.history || []).filter(h => h.status === 'pending').length;
+  const left = sessionUnfinished(sess);
   const pct = sess.total ? Math.round((sess.done || 0) / sess.total * 100) : 0;
   $('#prog-fill').style.width = pct + '%';
   $('#prog-text').textContent = `Phiên trước: ${sess.done || 0}/${sess.total || 0} lượt`;
-  if (pendingN > 0) {
-    const label = sess.status === 'stopped' ? 'đã dừng' : (sess.status === 'done' ? 'còn bài sót' : 'bị gián đoạn');
+  if (left.length) {
+    const midway = left.some(h => h.status === 'processing');
+    const label = midway ? 'bị gián đoạn' : (sess.status === 'stopped' ? 'đã dừng' : 'còn bài sót');
     $('#rb-title').textContent = `Chiến dịch trước ${label}`;
-    $('#rb-sub').textContent = `Còn ${pendingN} bài chưa đăng${sess.updatedAt ? ' · ' + fmt(sess.updatedAt) : ''}. Bấm "Tiếp tục đăng" để đăng nốt.`;
+    $('#rb-sub').textContent = `Còn ${left.length} bài chưa đăng${sess.updatedAt ? ' · ' + fmt(sess.updatedAt) : ''}. Bấm "Tiếp tục đăng" để đăng nốt.`;
     banner.classList.remove('hidden');
   } else {
     banner.classList.add('hidden');
   }
 }
 $('#rb-resume').addEventListener('click', async () => {
-  const ids = (state.history || []).filter(h => h.status === 'pending').map(h => h.id);
+  const sess = state.session;
+  // Campaign có lượt chạy riêng => dùng đúng luồng "Chạy tiếp" (giữ nguyên success/failed).
+  if (sess && sess.campaignId) {
+    const c = (state.campaigns || []).find(x => x.id === sess.campaignId);
+    if (c) {
+      if (warnNotLogged(c.accountIds || [])) return;
+      if (!confirm(continueWarning(campStats(c)) + `Chạy tiếp campaign "${c.name}"?`)) return;
+      $('#resume-banner').classList.add('hidden');
+      resetProgress();
+      const r = await window.api.continueCampaign(c.id);
+      if (r && r.busy) showError(r.error || 'Đang có chiến dịch chạy.');
+      return;
+    }
+  }
+  const ids = sessionUnfinished(sess).map(h => h.id);
   if (!ids.length) return;
   if (!confirm(`Tiếp tục đăng ${ids.length} bài chưa đăng? App sẽ mở trình duyệt và đăng nốt.`)) return;
   $('#resume-banner').classList.add('hidden');
@@ -1361,6 +1457,7 @@ window.api.onLog((entry) => {
 // ================= TAB POSTS (quản lý) =================
 let pendingMedia = [];
 let editingPostId = null;
+let fromPicker = false; // editor đang mở từ popup chọn bài (màn tạo campaign)
 let postsPage = 1, postsSearch = '';
 const POSTS_PER_PAGE = 15;
 
@@ -1406,8 +1503,15 @@ function renderPendingMedia() {
   $('#pe-media').textContent = pendingMedia.length ? `${pendingMedia.length} file` : 'Chưa chọn media';
   $('#pe-media-list').innerHTML = pendingMedia.map((m, i) => `<span class="chip">${esc(m.split(/[\\/]/).pop())} <a href="#" data-rm-media="${i}">✕</a></span>`).join('');
 }
-function openPostEditor(id) {
+/**
+ * Mở popup thêm/sửa bài viết.
+ * @param {string|null} id     null = thêm mới
+ * @param {Function} [back]    gọi khi editor đóng (mở từ popup chọn bài của campaign);
+ *                             khi có `back`, bài vừa lưu được chọn luôn cho campaign.
+ */
+function openPostEditor(id, back) {
   editingPostId = id || null;
+  fromPicker = !!back;
   const p = id ? state.posts.find(x => x.id === id) : null;
   pendingMedia = p ? (p.media || []).slice() : [];
   $('#pe-head').textContent = id ? 'Sửa bài viết' : 'Thêm bài viết';
@@ -1416,6 +1520,7 @@ function openPostEditor(id) {
   $('#pe-content').value = p ? (p.content || '') : '';
   $('#pe-link').value = p ? (p.link || '') : '';
   renderPendingMedia();
+  if (back) onModalClose('modal-postedit', back);
   openModal('modal-postedit');
 }
 $('#post-add-open').addEventListener('click', () => openPostEditor(null));
@@ -1426,9 +1531,13 @@ $('#pe-media-list').addEventListener('click', (e) => {
 $('#pe-save').addEventListener('click', async () => {
   const data = { title: $('#pe-title').value.trim(), content: $('#pe-content').value, link: $('#pe-link').value.trim(), media: pendingMedia };
   if (!data.content && !data.media.length && !data.link) return showError('Bài viết trống');
-  if (editingPostId) await window.api.updatePost(editingPostId, data); else await window.api.addPost(data);
-  closeModal('modal-postedit'); editingPostId = null; pendingMedia = [];
-  refresh();
+  let saved;
+  if (editingPostId) await window.api.updatePost(editingPostId, data); else saved = await window.api.addPost(data);
+  // Mở từ campaign: chọn luôn bài vừa thêm mới cho campaign đang soạn.
+  if (fromPicker && saved) wiz.postId = saved.id;
+  editingPostId = null; pendingMedia = [];
+  await refresh();
+  closeModal('modal-postedit'); // hook onModalClose sẽ mở lại popup chọn bài nếu cần
 });
 $('#pe-cancel').addEventListener('click', () => closeModal('modal-postedit'));
 $('#pe-x').addEventListener('click', () => closeModal('modal-postedit'));
@@ -2024,6 +2133,13 @@ function fmt(iso) {
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+/** Như `fmt` nhưng CÓ NĂM — dùng ở chỗ cần phân biệt bản ghi cách nhau nhiều tháng/năm. */
+function fmtFull(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso); if (isNaN(d)) return iso;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 function cronText(cron) {
   if (!cron) return '';
   const [m, h, , , dow] = cron.split(' ');
@@ -2045,4 +2161,44 @@ async function refresh() {
   renderSeedCommentLib();
   updateWizard();
 }
-refresh();
+
+// ---- Thông báo campaign bị gián đoạn (chỉ hiện 1 lần lúc mở app) ----
+function renderInterrupted(list) {
+  $('#itr-list').innerHTML = list.map(c => {
+    const s = c.stats;
+    const left = s.pending + s.processing;
+    return `<div class="itr-row">
+      <div class="itr-main">
+        <div class="itr-name">${esc(c.name || '(không tên)')}</div>
+        <div class="cell-sub">Còn ${left}/${s.total} bài · ✅ ${s.success} · ❌ ${s.failed}${c.interruptedAt ? ' · ' + fmt(c.interruptedAt) : ''}</div>
+        ${s.processing ? `<div class="itr-warn">⚠ ${s.processing} bài đang đăng dở — có thể đã lên Facebook, chạy tiếp sẽ thử lại</div>` : ''}
+      </div>
+      <button class="mini primary" data-itr-run="${c.id}">⏭ Chạy tiếp</button>
+    </div>`;
+  }).join('');
+}
+$('#itr-list').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-itr-run]');
+  if (!b) return;
+  const c = (state.campaigns || []).find(x => x.id === b.dataset.itrRun);
+  if (c && warnNotLogged(c.accountIds || [])) return;
+  closeModal('modal-interrupted');
+  resetProgress();
+  const r = await window.api.continueCampaign(b.dataset.itrRun);
+  if (r && r.busy) showError(r.error || 'Đang có chiến dịch chạy.');
+});
+// Tick "không hiện lại" => lưu vào settings ngay, lần mở app sau bỏ qua thông báo.
+$('#itr-mute').addEventListener('change', async (e) => {
+  await window.api.saveSettings({ hideInterruptedNotice: !!e.target.checked });
+  state.settings = { ...(state.settings || {}), hideInterruptedNotice: !!e.target.checked };
+});
+async function checkInterrupted() {
+  if ((state.settings || {}).hideInterruptedNotice) return;
+  const list = await window.api.listInterruptedCampaigns();
+  if (!list || !list.length) return;
+  $('#itr-mute').checked = false;
+  renderInterrupted(list);
+  openModal('modal-interrupted');
+}
+
+refresh().then(checkInterrupted);
