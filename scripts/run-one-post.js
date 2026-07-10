@@ -8,7 +8,14 @@ const { Logger } = require('../src/core/logger.js');
 const { BrowserManager } = require('../src/core/browser.js');
 const { Poster } = require('../src/core/poster.js');
 
-const DATA_DIR = path.join(os.homedir(), 'Library/Application Support/autofb/store');
+// Cùng thư mục dữ liệu với app (Electron `app.getPath('userData')`), theo từng hệ điều hành.
+function userDataDir() {
+  const home = os.homedir();
+  if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'autofb');
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'autofb');
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'autofb');
+}
+const DATA_DIR = path.join(userDataDir(), 'store');
 const groupName = process.argv[2] || 'Chạy tin';
 
 (async () => {
