@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld('api', {
   // đọc toàn bộ dữ liệu
   getAll: () => ipcRenderer.invoke('data:all'),
 
+  // phiên bản = thời điểm cập nhật gần nhất
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+
   // accounts
   addAccount: (data) => ipcRenderer.invoke('account:add', data),
   updateAccount: (id, patch) => ipcRenderer.invoke('account:update', { id, patch }),

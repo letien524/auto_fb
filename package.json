@@ -9,9 +9,10 @@
     "start": "electron .",
     "postinstall": "playwright install chromium",
     "prepare:browsers": "node scripts/install-browsers.js",
-    "dist": "npm run prepare:browsers && electron-builder",
-    "dist:win": "npm run prepare:browsers && electron-builder --win",
-    "dist:mac": "npm run prepare:browsers && electron-builder --mac"
+    "prepare:build": "node scripts/gen-build-info.js",
+    "dist": "npm run prepare:build && npm run prepare:browsers && electron-builder",
+    "dist:win": "npm run prepare:build && npm run prepare:browsers && electron-builder --win",
+    "dist:mac": "npm run prepare:build && npm run prepare:browsers && electron-builder --mac"
   },
   "dependencies": {
     "node-schedule": "^2.1.1",
@@ -28,7 +29,8 @@
       "main.js",
       "preload.js",
       "src/**/*",
-      "renderer/**/*"
+      "renderer/**/*",
+      "build-info.json"
     ],
     "extraResources": [
       {

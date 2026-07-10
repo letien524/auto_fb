@@ -4,3 +4,4 @@ data/
 ms-playwright/
 *.log
 .DS_Store
+build-info.json

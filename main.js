@@ -944,7 +944,7 @@ async function runSeedingWorker(campaign, accId, cfg) {
 async function generateSeedComments(id, count) {
   const c = store.get('campaigns', id);
   if (!c || c.type !== 'seeding') return { ok: false, error: 'Không tìm thấy campaign seeding.' };
-  const n = count || 20;
+  const n = Math.min(20, Math.max(1, parseInt(count, 10) || 5)); // mặc định 5, tối đa 20
   // lấy nội dung 1 bài mẫu từ campaign nguồn để AI đọc & viết comment
   const targets = seedTargets(c.sourceCampaignId);
   let sample = targets.find(t => (t.content || '').trim());
@@ -983,7 +983,41 @@ async function executeSchedule(scheduleId) {
 }
 
 // ------------------------- IPC HANDLERS -------------------------
+// "Thời điểm cập nhật gần nhất" (ISO). Bản đã cài: đọc build-info.json (ghi lúc đóng gói).
+// Chạy dev: lấy mtime MỚI NHẤT trong mã nguồn => phản ánh lần sửa code gần nhất. Cache 1 lần.
+let _updatedAtCache = null;
+function appUpdatedAt() {
+  if (_updatedAtCache) return _updatedAtCache;
+  const infos = [
+    path.join(__dirname, 'build-info.json'),
+    app.isPackaged ? path.join(process.resourcesPath, 'build-info.json') : null
+  ].filter(Boolean);
+  for (const f of infos) {
+    try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); if (j && j.builtAt) return (_updatedAtCache = j.builtAt); } catch (_) {}
+  }
+  let newest = 0;
+  const bump = (p) => { try { const m = fs.statSync(p).mtimeMs; if (m > newest) newest = m; } catch (_) {} };
+  const walk = (dir) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of ents) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { if (!/^(node_modules|\.git|ms-playwright|dist)$/.test(e.name)) walk(p); }
+      else bump(p);
+    }
+  };
+  bump(path.join(__dirname, 'main.js'));
+  bump(path.join(__dirname, 'preload.js'));
+  walk(path.join(__dirname, 'src'));
+  walk(path.join(__dirname, 'renderer'));
+  _updatedAtCache = newest ? new Date(newest).toISOString() : new Date().toISOString();
+  return _updatedAtCache;
+}
+
 function registerIpc() {
+  // Phiên bản = thời điểm cập nhật gần nhất (renderer định dạng Y-m-d H:i:s)
+  ipcMain.handle('app:info', () => ({ version: app.getVersion(), updatedAt: appUpdatedAt() }));
+
   // Danh mục chung
   ipcMain.handle('data:all', () => ({
     accounts: store.list('accounts'),
@@ -1081,8 +1115,12 @@ function registerIpc() {
     const settings = store.getSettings();
     logger.info('Đang lấy danh sách nhóm đã tham gia (mở trình duyệt, vui lòng chờ)...', { accountId: id });
     const res = await browserManager.scrapeJoinedGroups(id, { headless: settings.headless },
-      (n) => emitToRenderer('fetch:progress', { count: n }));
-    if (res.ok) logger.success(`Tìm thấy ${res.groups.length} nhóm đã tham gia.`, { accountId: id });
+      (n, target) => emitToRenderer('fetch:progress', { count: n, target: target || null }));
+    if (res.ok) {
+      logger.success(`Tìm thấy ${res.groups.length} nhóm đã tham gia.`, { accountId: id });
+      if (res.partial) logger.warn(`⚠ Có thể chưa lấy đủ nhóm (${res.reason || 'mạng chậm/gián đoạn'}). Hãy lấy lại — nhóm trùng sẽ tự bỏ qua.`, { accountId: id });
+      if (res.unnamed) logger.warn(`⚠ ${res.unnamed} nhóm chưa đọc được tên (sẽ tạm dùng link). Lấy lại để bổ sung tên.`, { accountId: id });
+    }
     else if (res.needLogin) logger.warn('Tài khoản chưa đăng nhập — hãy đăng nhập trước.', { accountId: id });
     else logger.error('Không lấy được danh sách nhóm: ' + (res.error || ''), { accountId: id });
     return res;

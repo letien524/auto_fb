@@ -18,6 +18,9 @@ const wiz = {
   schedule: { mode: 'now', type: 'once', at: null, cron: null, name: '' }
 };
 
+// Các loại cảm xúc (khớp value các checkbox .sf-react trong HTML)
+const ALL_REACTIONS = ['like', 'love', 'care', 'haha', 'wow', 'sad', 'angry'];
+
 // Trạng thái form campaign SEEDING (react + comment bài đã đăng)
 const seed = {
   editingId: null,
@@ -25,7 +28,7 @@ const seed = {
   sourceCampaignId: null,
   accountIds: new Set(),        // dùng chung popup chọn tài khoản với wiz? -> KHÔNG, để riêng
   reactEnabled: true,
-  reactions: new Set(['like']),
+  reactions: new Set(ALL_REACTIONS), // bật "Thả cảm xúc" => mặc định chọn HẾT các loại
   commentEnabled: true,
   commentMode: 'list',          // 'list' | 'ai'
   listSelected: new Set(),      // id câu comment trong kho được chọn
@@ -345,11 +348,19 @@ $('#fa-go').addEventListener('click', async () => {
   const res = await window.api.fetchAccountGroups(faSel);
   fetchingBtn = null; btn.disabled = false; btn.textContent = orig;
   if (res && res.ok) {
-    if (res.groups.length) { fetchFromGroups = true; closeModal('modal-fetchacc'); openImportModal(res.groups); }
+    if (res.groups.length) { fetchFromGroups = true; closeModal('modal-fetchacc'); openImportModal(res.groups); warnPartialFetch(res); }
     else { showInfo('Không tìm thấy nhóm nào cho tài khoản này.'); }
   } else if (res && res.needLogin) showError('Tài khoản chưa đăng nhập.');
   else showError('Lỗi khi lấy nhóm: ' + ((res && res.error) || ''));
 });
+// Cảnh báo khi quét nhóm có thể chưa đủ/thiếu tên — để user chủ động lấy lại (trùng tự bỏ qua).
+function warnPartialFetch(res) {
+  if (!res) return;
+  const msgs = [];
+  if (res.partial) msgs.push(`Có thể chưa lấy đủ nhóm (${res.reason || 'mạng chậm/bị gián đoạn'}).`);
+  if (res.unnamed) msgs.push(`${res.unnamed} nhóm chưa đọc được tên (tạm dùng link).`);
+  if (msgs.length) showInfo(`⚠ ${msgs.join(' ')} Bạn nên bấm “Lấy nhóm” lại — nhóm trùng sẽ tự bỏ qua, chỉ bổ sung phần còn thiếu.`);
+}
 
 // ---- Bước 3: bài viết ----
 function renderMp() {
@@ -596,7 +607,7 @@ function renderSeedAiList() {
         <textarea data-ai-idx="${i}" rows="2">${esc(t)}</textarea>
         <button class="mini danger" data-ai-del="${i}" title="Xoá">🗑</button>
       </div>`).join('')
-    : '<span class="hint">Chưa có. Bấm “Tạo 20 comment bằng AI”.</span>';
+    : '<span class="hint">Chưa có. Chọn số lượng rồi bấm “Tạo comment bằng AI”.</span>';
 }
 function syncSeedCommentPanels() {
   const on = seed.commentEnabled;
@@ -612,7 +623,8 @@ function openSeedingForm(id) {
   seed.sourceCampaignId = c ? (c.sourceCampaignId || null) : null;
   seed.accountIds = new Set(c ? (c.accountIds || []) : []);
   seed.reactEnabled = c ? c.doReact !== false : true;
-  seed.reactions = new Set(c && c.reactions && c.reactions.length ? c.reactions : ['like']);
+  // Campaign mới: mặc định chọn HẾT cảm xúc. Sửa campaign cũ: giữ đúng lựa chọn đã lưu.
+  seed.reactions = new Set(c && c.reactions && c.reactions.length ? c.reactions : ALL_REACTIONS);
   seed.commentEnabled = c ? !!c.doComment : true;
   seed.commentMode = c && c.commentMode === 'ai' ? 'ai' : 'list';
   seed.aiComments = (c && c.commentMode === 'ai' && c.comments) ? c.comments.slice() : [];
@@ -651,9 +663,23 @@ $$('#modal-seeding .cf-row').forEach(row => {
 });
 $('#sf-name').addEventListener('input', (e) => { seed.name = e.target.value; });
 $('#sf-source').addEventListener('change', (e) => { seed.sourceCampaignId = e.target.value || null; updateSeedForm(); });
-$('#sf-react-on').addEventListener('change', (e) => { seed.reactEnabled = e.target.checked; $('#sf-react-box').classList.toggle('hidden', !e.target.checked); });
+$('#sf-react-on').addEventListener('change', (e) => {
+  seed.reactEnabled = e.target.checked;
+  $('#sf-react-box').classList.toggle('hidden', !e.target.checked);
+  // Tích "Thả cảm xúc" => tự chọn TẤT CẢ loại cảm xúc.
+  if (e.target.checked) {
+    seed.reactions = new Set(ALL_REACTIONS);
+    $$('.sf-react').forEach(cb => { cb.checked = true; });
+  }
+});
 $$('.sf-react').forEach(cb => cb.addEventListener('change', () => {
   if (cb.checked) seed.reactions.add(cb.value); else seed.reactions.delete(cb.value);
+  // Bỏ hết loại cảm xúc => coi như KHÔNG thả cảm xúc: tự bỏ tích "Thả cảm xúc" & ẩn danh sách.
+  if (seed.reactions.size === 0) {
+    seed.reactEnabled = false;
+    $('#sf-react-on').checked = false;
+    $('#sf-react-box').classList.add('hidden');
+  }
 }));
 $('#sf-comment-on').addEventListener('change', (e) => { seed.commentEnabled = e.target.checked; syncSeedCommentPanels(); });
 $$('input[name="sf-cmode"]').forEach(r => r.addEventListener('change', () => {
@@ -679,12 +705,13 @@ $('#sf-ai-list').addEventListener('click', (e) => {
 $('#sf-ai-gen').addEventListener('click', async () => {
   if (!seed.sourceCampaignId) return showError('Chọn campaign nguồn trước để AI đọc nội dung bài.');
   // lưu campaign (chưa cần đủ điều kiện chạy) để backend biết source rồi mới sinh comment
+  const count = Math.min(20, Math.max(1, parseInt($('#sf-ai-count').value, 10) || 5)); // 5/10/15/20, kẹp 1..20
   const btn = $('#sf-ai-gen'); btn.disabled = true;
-  $('#sf-ai-status').textContent = '⏳ Đang tạo 20 comment bằng AI...';
+  $('#sf-ai-status').textContent = `⏳ Đang tạo ${count} comment bằng AI...`;
   const saved = await window.api.saveCampaign(seedPayload());
   if (!saved) { btn.disabled = false; $('#sf-ai-status').textContent = '⚠ Không lưu được campaign.'; return; }
   seed.editingId = saved.id;
-  const r = await window.api.generateSeedComments(saved.id, 20);
+  const r = await window.api.generateSeedComments(saved.id, count);
   btn.disabled = false;
   if (r && r.ok) {
     seed.aiComments = r.comments || [];
@@ -1746,12 +1773,16 @@ $('#acc-table').addEventListener('click', async (e) => {
     fetchingBtn = null; t.disabled = false; t.textContent = orig;
     if (res && res.ok) {
       if (!res.groups.length) showInfo('Không tìm thấy nhóm nào. Có thể chưa đăng nhập / FB đổi giao diện.');
-      else openImportModal(res.groups);
+      else { openImportModal(res.groups); warnPartialFetch(res); }
     } else if (res && res.needLogin) showError('Tài khoản chưa đăng nhập. Bấm "Đăng nhập" trước.');
     else showError('Lỗi khi lấy nhóm: ' + ((res && res.error) || ''));
   }
 });
-window.api.onFetchProgress((p) => { if (fetchingBtn) fetchingBtn.textContent = `Đang lấy... (${p.count})`; });
+window.api.onFetchProgress((p) => {
+  if (!fetchingBtn) return;
+  // Hiện "đã lấy / tổng FB báo" để user biết còn thiếu hay đã đủ.
+  fetchingBtn.textContent = p.target ? `Đang lấy... (${p.count}/${p.target})` : `Đang lấy... (${p.count})`;
+});
 
 // ---- Modal: nhóm đã tham gia (kết quả quét) ----
 let imGroups = [], imSel = new Set(), imQ = '';
@@ -2140,6 +2171,13 @@ function fmtFull(iso) {
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+/** Định dạng version = thời điểm cập nhật gần nhất: Y-m-d H:i:s (theo giờ máy). */
+function fmtVersion(iso) {
+  if (!iso) return '';
+  const d = new Date(iso); if (isNaN(d)) return iso;
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
 function cronText(cron) {
   if (!cron) return '';
   const [m, h, , , dow] = cron.split(' ');
@@ -2202,3 +2240,9 @@ async function checkInterrupted() {
 }
 
 refresh().then(checkInterrupted);
+
+// Version = thời điểm cập nhật gần nhất (Y-m-d H:i:s)
+window.api.getAppInfo().then((info) => {
+  const el = $('#app-version');
+  if (el && info) el.textContent = `v ${fmtVersion(info.updatedAt)}`;
+}).catch(() => {});

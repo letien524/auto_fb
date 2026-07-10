@@ -15,6 +15,7 @@
       <button class="tab" data-tab="history">📜 Lịch sử</button>
       <button class="tab" data-tab="settings">⚙️ Cài đặt</button>
     </nav>
+    <span id="app-version" class="app-version" title="Thời điểm cập nhật gần nhất"></span>
   </header>
 
   <datalist id="cat-list"></datalist>
@@ -452,7 +453,7 @@
         <div id="sf-comment-box">
           <div class="sf-mode">
             <label><input type="radio" name="sf-cmode" value="list" checked /> Lấy từ kho câu comment</label>
-            <label><input type="radio" name="sf-cmode" value="ai" /> Dùng AI đọc bài & tạo 20 câu</label>
+            <label><input type="radio" name="sf-cmode" value="ai" /> Dùng AI đọc bài & tạo câu comment</label>
           </div>
 
           <div id="sf-cmode-list" class="sf-cmode-panel">
@@ -468,7 +469,15 @@
 
           <div id="sf-cmode-ai" class="sf-cmode-panel hidden">
             <div class="sf-list-head">
-              <button class="mini primary" id="sf-ai-gen">✨ Tạo 20 comment bằng AI</button>
+              <label class="sf-ai-count-lbl">Số lượng:
+                <select id="sf-ai-count" class="sf-select">
+                  <option value="5" selected>5 comment</option>
+                  <option value="10">10 comment</option>
+                  <option value="15">15 comment</option>
+                  <option value="20">20 comment</option>
+                </select>
+              </label>
+              <button class="mini primary" id="sf-ai-gen">✨ Tạo comment bằng AI</button>
               <span class="hint" id="sf-ai-status"></span>
             </div>
             <div id="sf-ai-list" class="sf-comment-list"></div>
